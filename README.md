@@ -19,7 +19,7 @@
 * **Định Danh Nhanh Sau Khi Hoàn Thành:** Hệ thống tự động mở hộp thoại xác nhận **`[Mã SV] - [Họ Tên]`** hoặc **`[Lớp] - [Tên Cặp]`** ngay sau khi chấm điểm xong để lưu kết quả vào sổ điểm lớp.
 
 ### 👨‍🏫 Dành Cho Giảng Viên
-* **Bảng Điều Khiển Bảo Mật (Teacher Dashboard):** Truy cập nhanh ngay trên giao diện ứng dụng thông qua **Mã PIN Giảng Viên (`2026`)**.
+* **Bảng Điều Khiển Bảo Mật (Teacher Dashboard):** Truy cập nhanh ngay trên giao diện ứng dụng thông qua **Mã PIN Giảng Viên **.
 * **Thống Kê Tiến Độ Lớp Học (Live Analytics):** Tự động tổng hợp các chỉ số theo thời gian thực: *Tổng số lượt nộp bài, Điểm trung bình lớp, Tỷ lệ đạt chuẩn, và Số bài xuất sắc*.
 * **Nghe Lại Bài Thu Âm Thực Tế:** Phát trực tiếp file audio gốc của từng sinh viên ngay trên bảng điểm để giảng viên kiểm tra, đối chiếu và sửa lỗi trực tiếp trên lớp.
 * **Xuất Báo Cáo Điểm 1-Click:** Xuất toàn bộ danh sách điểm số, nội dung phiên âm (transcript) và nhận xét AI ra file **CSV / Excel** để tổng hợp điểm chuyên cần/thực hành cuối buổi.
