@@ -16,13 +16,11 @@ export default function MainMapScreen({ onSelectStation, onOpenProfile }: Props)
   const [showAuthModal, setShowAuthModal] = useState<boolean>(false);
 
   useEffect(() => {
-    // 1. Kiểm tra session hiện tại khi vào app
     if (supabase) {
       supabase.auth.getUser().then(({ data }: any) => {
         if (data?.user) setCurrentUser(data.user);
       });
 
-      // 2. Lắng nghe thay đổi trạng thái đăng nhập
       const { data: authListener } = supabase.auth.onAuthStateChange((_event: any, session: any) => {
         setCurrentUser(session?.user || null);
       });
@@ -65,13 +63,9 @@ export default function MainMapScreen({ onSelectStation, onOpenProfile }: Props)
           </TouchableOpacity>
         )}
 
-        {/* HUY HIỆU NGỌN LỬA CHUỖI NGÀY HỌC */}
         <StreakBadge />
-
-        {/* NÚT THÔNG BÁO NHẮC HỌC THÔNG MINH */}
         <NotificationToggle />
 
-        {/* CỔNG GIẢNG VIÊN (B2B PORTAL) */}
         <TouchableOpacity 
           style={styles.teacherBtn} 
           onPress={() => onSelectStation('teacher')}
@@ -81,31 +75,30 @@ export default function MainMapScreen({ onSelectStation, onOpenProfile }: Props)
       </View>
 
       <ScrollView contentContainerStyle={styles.mapContainer}>
-        <Text style={styles.mapTitle}>🗺 BẢN ĐỒ ĐẤU TRƯỜNG VIBESPEAK</Text>
-        <Text style={styles.mapSubtitle}>Luyện Phản Xạ Phát Âm Tiếng Anh Chuẩn CEFR (A1 - C2)</Text>
+        <Text style={styles.mapTitle}>🎓 VIPESPEAK ACADEMY</Text>
+        <Text style={styles.mapSubtitle}>Học Bài Bản & Luyện Phản Xạ Phát Âm IPA Chuẩn CEFR (A1 - C2)</Text>
 
         <TouchableOpacity style={styles.stationCard} onPress={() => onSelectStation(1)}>
-          <Text style={styles.stationTitle}>🔥 TRẠM 1: DRILL ARENA (A1 - A2)</Text>
-          <Text style={styles.stationDesc}>Luyện từ vựng, âm tiết & mẫu câu giao tiếp căn bản chuẩn phát âm</Text>
+          <Text style={styles.stationTitle}>📘 TRẠM 1: PHONICS & DRILL LAB (A1 - A2)</Text>
+          <Text style={styles.stationDesc}>Luyện từ vựng, âm tiết & mẫu câu giao tiếp nền tảng chuẩn âm vị IPA</Text>
         </TouchableOpacity>
 
         <TouchableOpacity style={[styles.stationCard, styles.station2Card]} onPress={() => onSelectStation(2)}>
-          <Text style={styles.stationTitle}>⚔️ TRẠM 2: ALL-IN ARENA (SOLO / RELAY / ROLEPLAY)</Text>
-          <Text style={styles.stationDesc}>Thi đấu hội thoại phản xạ cặp đôi & Tự do đóng vai tình huống mở (A1 - C2)</Text>
+          <Text style={styles.stationTitle}>🎙️ TRẠM 2: CLASSROOM PRACTICE (SOLO / RELAY / ROLEPLAY)</Text>
+          <Text style={styles.stationDesc}>Thực hành bài tập nói theo chủ điểm lớp học & đối thoại tình huống mở (A1 - C2)</Text>
         </TouchableOpacity>
 
         <TouchableOpacity style={styles.stationCard} onPress={() => onSelectStation(3)}>
-          <Text style={styles.stationTitle}>👑 TRẠM 3: SHADOW BOSS RAID (B1 - B2)</Text>
+          <Text style={styles.stationTitle}>🎧 TRẠM 3: SHADOWING & INTONATION STUDIO (B1 - B2)</Text>
           <Text style={styles.stationDesc}>Luyện Shadowing khớp nhịp điệu, ngữ điệu và tốc độ nói tự nhiên</Text>
         </TouchableOpacity>
 
         <TouchableOpacity style={styles.stationCard} onPress={() => onSelectStation(4)}>
-          <Text style={styles.stationTitle}>⚡ TRẠM 4: SPEAKING EXPRESS (B2 - C2)</Text>
-          <Text style={styles.stationDesc}>Phản xạ nhanh tình huống giao tiếp phức tạp & lập luận chuyên sâu</Text>
+          <Text style={styles.stationTitle}>⚡ TRẠM 4: FLUENCY & SPEAKING EXPRESS (B2 - C2)</Text>
+          <Text style={styles.stationDesc}>Phản xạ nhanh tình huống giao tiếp phức tạp & lập luận học thuật</Text>
         </TouchableOpacity>
       </ScrollView>
 
-      {/* POPUP ĐĂNG NHẬP AUTH */}
       <AuthModal 
         visible={showAuthModal} 
         onClose={() => setShowAuthModal(false)}
@@ -150,8 +143,8 @@ const styles = StyleSheet.create({
   teacherBtn: { backgroundColor: '#39FF14', paddingVertical: 7, paddingHorizontal: 9, borderRadius: 8, borderWidth: 1, borderColor: '#39FF14' },
   teacherBtnText: { color: '#000', fontSize: 10, fontWeight: '900' },
   mapContainer: { alignItems: 'center', paddingBottom: 30 },
-  mapTitle: { color: '#FF007F', fontSize: 15, fontWeight: '900', marginBottom: 4 },
-  mapSubtitle: { color: '#FFD700', fontSize: 10, marginBottom: 20 },
+  mapTitle: { color: '#FF007F', fontSize: 16, fontWeight: '900', marginBottom: 4 },
+  mapSubtitle: { color: '#FFD700', fontSize: 10.5, marginBottom: 20, textAlign: 'center' },
   stationCard: { backgroundColor: '#0D0620', padding: 16, borderRadius: 12, borderWidth: 1, borderColor: '#332255', width: '100%', marginBottom: 12 },
   station2Card: { borderColor: '#FF007F', borderWidth: 2, backgroundColor: '#130628' },
   stationTitle: { color: '#00FFFF', fontSize: 12, fontWeight: '900', marginBottom: 4 },

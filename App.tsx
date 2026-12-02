@@ -24,14 +24,15 @@ if (typeof window !== 'undefined') {
 
 export default function App() {
   useEffect(() => {
-    // 🛡️ CHẶN GOOGLE CHROME VÀ TRÌNH DUYỆT TỰ ĐỘNG DỊCH TIẾNG ANH SANG TIẾNG VIỆT
     if (typeof document !== 'undefined') {
-      // 1. Thêm thuộc tính translate="no" vào thẻ <html> và <body>
+      // Cập nhật tiêu đề tab trình duyệt sang VipeSpeak Academy
+      document.title = 'VipeSpeak Academy • Học & Luyện Nói Tiếng Anh Chuẩn CEFR';
+
+      // Chặn Google Chrome và trình duyệt tự động dịch tiếng Anh sang tiếng Việt
       document.documentElement.setAttribute('translate', 'no');
       document.body.setAttribute('translate', 'no');
       document.body.classList.add('notranslate');
 
-      // 2. Tự động tiêm thẻ meta chống dịch nếu chưa có
       if (!document.querySelector('meta[name="google"]')) {
         const metaGoogle = document.createElement('meta');
         metaGoogle.name = 'google';
