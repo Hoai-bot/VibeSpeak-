@@ -1,4 +1,4 @@
-// api/grade-audio.ts
+// api/grade-audio.ts (VipeSpeak-academy)
 export const config = {
   runtime: 'edge',
 };
@@ -133,7 +133,6 @@ export function detectPhoneticTrap(
 
 // =========================================================================
 // 🎓 TRẦN ĐIỂM CHUẨN HÓA THEO ĐỘ KHÓ CẤP ĐỘ CEFR CỦA ĐỀ BÀI
-// (Mở khóa trần cho bài kiểm định đầu vào để người bản ngữ/C1-C2 đạt 90–100đ)
 // =========================================================================
 const CEFR_DIFFICULTY_CAP: Record<string, number> = {
   A1: 72,
@@ -233,7 +232,7 @@ interface TranscriptionMetadata {
 }
 
 // =========================================================================
-// 🔬 TẦNG ÂM VỊ HỌC (CAMBRIDGE PHONEME-LEVEL ACOUSTIC AUDIT VIA GEMINI AUDIO)
+// 🔬 TẦNG ÂM VỊ HỌC & PHÁP Y ĐỌC VĂN BẢN (GEMINI MULTIMODAL AUDIO AUDIT)
 // =========================================================================
 export interface PhonemeErrorItem {
   word: string;
@@ -243,10 +242,18 @@ export interface PhonemeErrorItem {
   reasonVi: string;
 }
 
+export interface ScriptedReadingAudit {
+  isScriptedReadingSuspected: boolean;
+  scriptedConfidence: number;
+  detectedCues: string[];
+  scriptedReadingReason: string;
+}
+
 export interface PhonemeAssessmentResult {
   phonemeAccuracyScore: number;
   ipaFeedbackSummary: string;
   phonemeErrors: PhonemeErrorItem[];
+  scriptedReadingAudit?: ScriptedReadingAudit;
 }
 
 async function analyzePhonemeLevelFromAudio(
@@ -255,7 +262,8 @@ async function analyzePhonemeLevelFromAudio(
   transcript: string,
   targetPrompt: string,
   cefrLevel: string,
-  geminiApiKey: string
+  geminiApiKey: string,
+  checkScriptedReading: boolean = false
 ): Promise<PhonemeAssessmentResult | null> {
   if (!geminiApiKey || !audioBase64 || !transcript) return null;
 
@@ -265,7 +273,18 @@ async function analyzePhonemeLevelFromAudio(
       .replace(/Level\s*:\s*[A-C][1-2]/gi, '')
       .trim();
 
-    const promptText = `You are a calibrated Cambridge English Phonetics & Pronunciation Examiner assessing a speaker (baseline CEFR ${cefrLevel}).
+    const scriptedAuditInstruction = checkScriptedReading
+      ? `
+ANTI-CHEAT SCRIPTED-READING FORENSICS (FREE SPEECH MODE):
+This task requires SPONTANEOUS, UNSCRIPTED speech. Listen carefully to prosody and lexical style to detect if the student is reading a pre-written ChatGPT/AI script off a screen or paper:
+1. Acoustic Prosody: Flat F0 pitch contour ("newsreader/teleprompter cadence"), uniform pacing with zero natural cognitive hesitation pauses at clause boundaries, or mechanical pitch drops strictly at punctuation.
+2. LLM Lexical Fingerprint: Unnatural stacks of written-essay transitions typical of AI scripts (e.g., "Furthermore, it is undeniable that", "Moreover, in today's rapidly evolving landscape", "In conclusion, striking a balance") delivered with zero self-corrections.
+3. Environmental Cues: Audible mouse scrolling or paper rustling while speaking.
+- Set "scripted_confidence" (0–100; >= 75 means high confidence of reading a pre-written script). Set "is_scripted_reading_suspected": true if scripted_confidence >= 75.`
+      : `
+NOTE: This is a guided practice / Read-Aloud task. Do NOT flag for reading text; set "is_scripted_reading_suspected": false and "scripted_confidence": 0.`;
+
+    const promptText = `You are a calibrated Cambridge English Phonetics Examiner & Acoustic Forensics Auditor assessing a speaker (baseline CEFR ${cefrLevel}).
 Listen carefully to the actual audio recording and evaluate the acoustic pronunciation, connected speech, stress, and intonation for the spoken words: "${transcript}"${cleanTarget ? ` (Target reference: "${cleanTarget}")` : ''}.
 
 CALIBRATION RULES:
@@ -275,6 +294,7 @@ CALIBRATION RULES:
   2. VOWEL_QUALITY: Clear short/long vowel confusion (/ɪ/ vs /iː/, /æ/ vs /e/).
   3. CONSONANT_CLUSTER: Broken consonant clusters (/tr/, /st/, /θ/, /ð/, /ʃ/, /tʃ/).
   4. WORD_STRESS: Misplaced primary stress on multi-syllable words.
+${scriptedAuditInstruction}
 
 Return ONLY valid JSON:
 {
@@ -288,7 +308,11 @@ Return ONLY valid JSON:
       "issue_type": "FINAL_CONSONANT | VOWEL_QUALITY | CONSONANT_CLUSTER | WORD_STRESS",
       "reason_vi": "Giải thích lỗi âm vị bằng tiếng Việt kèm phiên âm IPA chuẩn"
     }
-  ]
+  ],
+  "is_scripted_reading_suspected": boolean,
+  "scripted_confidence": number_0_to_100,
+  "detected_cues": ["short_cue_tag"],
+  "scripted_reading_reason_vi": "Giải thích ngắn gọn bằng tiếng Việt nếu nghi ngờ đọc văn bản soạn sẵn, ngược lại để chuỗi rỗng"
 }`;
 
     const res = await fetchWithTimeout(
@@ -307,12 +331,12 @@ Return ONLY valid JSON:
           ],
           generationConfig: {
             temperature: 0.15,
-            maxOutputTokens: 450,
+            maxOutputTokens: 550,
             responseMimeType: 'application/json'
           }
         })
       },
-      10000
+      10500
     );
 
     if (!res.ok) return null;
@@ -330,12 +354,23 @@ Return ONLY valid JSON:
         })).filter((e: PhonemeErrorItem) => e.word.length > 0)
       : [];
 
+    const rawScriptConf = typeof parsed.scripted_confidence === 'number'
+      ? Math.max(0, Math.min(100, Math.round(parsed.scripted_confidence)))
+      : 0;
+    const suspected = checkScriptedReading && (Boolean(parsed.is_scripted_reading_suspected) || rawScriptConf >= 75);
+
     return {
       phonemeAccuracyScore: typeof parsed.phoneme_accuracy_score === 'number'
         ? Math.max(30, Math.min(100, Math.round(parsed.phoneme_accuracy_score)))
         : 78,
       ipaFeedbackSummary: String(parsed.ipa_feedback_summary_vi || '').trim(),
       phonemeErrors: mappedErrors,
+      scriptedReadingAudit: {
+        isScriptedReadingSuspected: suspected,
+        scriptedConfidence: checkScriptedReading ? rawScriptConf : 0,
+        detectedCues: Array.isArray(parsed.detected_cues) ? parsed.detected_cues.map(String) : [],
+        scriptedReadingReason: suspected ? String(parsed.scripted_reading_reason_vi || '').trim() : '',
+      },
     };
   } catch {
     return null;
@@ -495,7 +530,7 @@ async function transcribeAudioWithFallback(
 }
 
 // =========================================================================
-// 📊 BỘ PHÂN TÍCH 5 CHỈ SỐ NÂNG CAO: TÁCH CÂU HỎI MẪU, WPM THEO CEFR, PARROTING, TTR
+// 📊 BỘ PHÂN TÍCH 5 CHỈ SỐ NÂNG CAO + HEURISTIC PHÁT HIỆN ĐỌC VĂN BẢN AI
 // =========================================================================
 interface CefrWpmBenchmark {
   minAcceptable: number;
@@ -505,7 +540,6 @@ interface CefrWpmBenchmark {
 }
 
 function getCefrWpmBenchmark(cefrLevel: string): CefrWpmBenchmark {
-  // Mức từ kỳ vọng thực tế cho lượt nói 25–45 giây (không ép nói dài dòng lê thê)
   if (cefrLevel === 'A1' || cefrLevel === 'A2') {
     return { minAcceptable: 55, idealLow: 75, idealHigh: 130, targetMinWords: 22 };
   }
@@ -534,6 +568,7 @@ interface AdvancedSpeechDiagnostics {
   ttrScore: number;
   academicConnectorCount: number;
   isMumbledOrNoisy: boolean;
+  lexicalScriptHeuristicScore: number;
   diagnosticNotes: string[];
 }
 
@@ -617,7 +652,6 @@ function analyzeSpeechDiagnostics(
   const ttrRatio = contentTokens.length > 0 ? uniqueContentTokens.size / contentTokens.length : 1;
   const ttrScore = Math.min(100, Math.max(45, Math.round(ttrRatio * 100)));
 
-  // Bao gồm cả từ nối học thuật lẫn từ nối giao tiếp tự nhiên của người bản ngữ
   const discourseMarkers = new Set([
     'furthermore', 'moreover', 'consequently', 'therefore', 'however', 'nevertheless',
     'although', 'whereas', 'despite', 'additionally', 'specifically', 'significantly',
@@ -631,6 +665,20 @@ function analyzeSpeechDiagnostics(
   uniqueContentTokens.forEach((tok) => {
     if (discourseMarkers.has(tok)) academicConnectorCount++;
   });
+
+  // Heuristic phát hiện văn bản ChatGPT (nhiều từ nối văn viết + 0 từ đệm + 0 vấp từ trên lượt nói >= 32 từ)
+  const lowerFull = meta.transcript.toLowerCase();
+  const llmEssayPhrases = [
+    'furthermore', 'moreover', 'it is undeniable', 'in conclusion', 'on the other hand',
+    'in today\'s fast-paced', 'in todays fast paced', 'rapidly evolving', 'striking a balance',
+    'plays a pivotal role', 'double-edged sword', 'double edged sword', 'nevertheless'
+  ];
+  const llmPhraseHits = llmEssayPhrases.filter((ph) => lowerFull.includes(ph)).length;
+  let lexicalScriptHeuristicScore = 0;
+  if (effectiveWordCount >= 32 && fillerCount === 0 && stutterCount === 0 && meta.maxPauseSec < 1.1) {
+    lexicalScriptHeuristicScore += 35;
+  }
+  lexicalScriptHeuristicScore += Math.min(50, llmPhraseHits * 25);
 
   const isMumbledOrNoisy =
     (meta.noSpeechProb > 0.78 && effectiveWordCount < 6) ||
@@ -670,7 +718,31 @@ function analyzeSpeechDiagnostics(
     ttrScore,
     academicConnectorCount,
     isMumbledOrNoisy,
+    lexicalScriptHeuristicScore,
     diagnosticNotes,
+  };
+}
+
+function resolveCombinedAntiCheatAudit(
+  phonemeAudit: PhonemeAssessmentResult | null,
+  diagnostics: AdvancedSpeechDiagnostics
+): ScriptedReadingAudit {
+  const geminiAudit = phonemeAudit?.scriptedReadingAudit;
+  const geminiConf = geminiAudit?.scriptedConfidence ?? 0;
+  const combinedConf = Math.min(
+    100,
+    Math.max(geminiConf, Math.round(geminiConf * 0.7 + diagnostics.lexicalScriptHeuristicScore * 0.45))
+  );
+  const isSuspected = Boolean(geminiAudit?.isScriptedReadingSuspected) || combinedConf >= 75;
+
+  const defaultReason =
+    'Ngữ điệu phẳng như đọc văn bản trên màn hình, thiếu khoảng ngắt tự nhiên khi tìm ý và dùng cấu trúc văn viết máy móc.';
+
+  return {
+    isScriptedReadingSuspected: isSuspected,
+    scriptedConfidence: combinedConf,
+    detectedCues: geminiAudit?.detectedCues || [],
+    scriptedReadingReason: isSuspected ? (geminiAudit?.scriptedReadingReason || defaultReason) : '',
   };
 }
 
@@ -818,7 +890,6 @@ function evaluateTopicRelevance(transcript: string, targetPrompt: string): Topic
   const lowerPromptOnly = englishPromptOnly.toLowerCase();
   const lowerTranscript = transcript.toLowerCase();
 
-  // Người bản ngữ thường dùng từ đồng nghĩa thay vì lặp lại từ khóa trong đề bài -> tránh đánh nhầm lạc đề
   const isSemanticDomainMatch =
     (lowerPromptOnly.includes('tool') || lowerPromptOnly.includes('website') || lowerPromptOnly.includes('digital') || lowerPromptOnly.includes('technology') || lowerPromptOnly.includes('ai')) &&
     /\b(youtube|google|chatgpt|dictionary|app|website|platform|software|online|video|learn|study|tool|ai|machine|human|skill)\b/.test(lowerTranscript);
@@ -1243,7 +1314,6 @@ export default async function handler(req: Request) {
     const stationType = (formData.get('stationType') || 'STATION_1').toUpperCase();
     const cefrLevel = (formData.get('level') || 'B2').toUpperCase();
 
-    // Nhận biết bài kiểm định xếp lớp CEFR (mở khóa trần điểm để đo đúng C1–C2 / Native)
     const isPlacementExam =
       targetPrompt.toLowerCase().includes('cefr assessment') ||
       targetPrompt.toLowerCase().includes('please read aloud clearly:');
@@ -1277,6 +1347,7 @@ export default async function handler(req: Request) {
           errorWords: [],
           wordAnalysis: [],
           phonemeAnalysis: null,
+          antiCheatAudit: null,
           criteria: null,
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -1313,6 +1384,7 @@ export default async function handler(req: Request) {
           errorWords: [],
           wordAnalysis: [],
           phonemeAnalysis: null,
+          antiCheatAudit: null,
           criteria: null,
           provider: providerUsed
         }),
@@ -1417,7 +1489,8 @@ export default async function handler(req: Request) {
         transcript,
         targetPrompt,
         cefrLevel,
-        geminiApiKey
+        geminiApiKey,
+        false
       );
       const isMinimalPairDrill = cleanPrompt.includes('/');
 
@@ -1489,6 +1562,12 @@ export default async function handler(req: Request) {
           errorWords: s1Errors,
           wordAnalysis: buildWordAnalysisArray(transcript, s1Errors),
           phonemeAnalysis: phonemeAudit,
+          antiCheatAudit: {
+            isScriptedReadingSuspected: false,
+            scriptedConfidence: 0,
+            detectedCues: [],
+            scriptedReadingReason: '',
+          },
           provider: providerUsed,
           criteria: {
             pronunciation: calculatedScore,
@@ -1519,7 +1598,8 @@ export default async function handler(req: Request) {
         transcript,
         targetPrompt,
         cefrLevel,
-        geminiApiKey
+        geminiApiKey,
+        false
       );
       const targetWords = cleanPrompt.replace(/[^a-z0-9\s]/g, ' ').split(/\s+/).filter(Boolean);
       let matchedCount = 0;
@@ -1566,6 +1646,12 @@ export default async function handler(req: Request) {
           errorWords: s3Errors,
           wordAnalysis: buildWordAnalysisArray(transcript, s3Errors),
           phonemeAnalysis: phonemeAudit,
+          antiCheatAudit: {
+            isScriptedReadingSuspected: false,
+            scriptedConfidence: 0,
+            detectedCues: [],
+            scriptedReadingReason: '',
+          },
           provider: providerUsed,
           criteria: {
             pronunciation: s3FinalPron,
@@ -1587,7 +1673,7 @@ export default async function handler(req: Request) {
       );
 
     // =========================================================================
-    // ⚡ NHÁNH 3: TRẠM 4 - SPEAKING EXPRESS & PART 3 LẬP LUẬN
+    // ⚡ NHÁNH 3: TRẠM 4 - SPEAKING EXPRESS & LẬP LUẬN TÌNH HUỐNG
     // =========================================================================
     } else if (stationType === 'STATION_4') {
       const diagnostics = analyzeSpeechDiagnostics(spokenWords, targetPrompt, sttMeta, cefrLevel);
@@ -1605,6 +1691,7 @@ export default async function handler(req: Request) {
             errorWords: [],
             wordAnalysis: [],
             phonemeAnalysis: null,
+            antiCheatAudit: null,
             provider: providerUsed,
             criteria: { pronunciation: 30, intonation: 30, vocabulary: 30, grammar: 30, fluency: 30, content: 20 }
           }),
@@ -1633,8 +1720,9 @@ export default async function handler(req: Request) {
       let vocabScore = Math.min(96, Math.round(diagnostics.ttrScore * 0.88 + diagnostics.academicConnectorCount * 4));
       let contentScore = topicCheck.relevanceScore;
 
+      // Ở Academy Station 4, tắt checkScriptedReading (false) để học viên luyện đọc mẫu câu tình huống không bị phạt
       const [phonemeAudit, parsed] = await Promise.all([
-        analyzePhonemeLevelFromAudio(audioBase64, mimeType, transcript, targetPrompt, cefrLevel, geminiApiKey),
+        analyzePhonemeLevelFromAudio(audioBase64, mimeType, transcript, targetPrompt, cefrLevel, geminiApiKey, false),
         callMultiProviderEvaluator(
           groqKeys,
           geminiApiKey,
@@ -1759,6 +1847,12 @@ Return JSON ONLY:
           isWin: calculatedScore >= 70 && !isOffTopicFinal && !diagnostics.isParroting,
           isOffTopic: isOffTopicFinal,
           isParroting: diagnostics.isParroting,
+          antiCheatAudit: {
+            isScriptedReadingSuspected: false,
+            scriptedConfidence: 0,
+            detectedCues: [],
+            scriptedReadingReason: '',
+          },
           speechMetrics: {
             wpm: diagnostics.wpm,
             effectiveWordCount: wordCount,
@@ -1789,7 +1883,7 @@ Return JSON ONLY:
       );
 
     // =========================================================================
-    // 🎭 NHÁNH 4: TRẠM 2, PART 2 CEFR & SÀN ĐẤU ARENA (SOLO / RELAY / ROLEPLAY)
+    // 🎭 NHÁNH 4: TRẠM 2 (HỘI THOẠI ĐỌC MẪU HOẶC NÓI TỰ DO FREE_SPEECH)
     // =========================================================================
     } else {
       const diagnostics = analyzeSpeechDiagnostics(spokenWords, targetPrompt, sttMeta, cefrLevel);
@@ -1807,6 +1901,7 @@ Return JSON ONLY:
             errorWords: [],
             wordAnalysis: [],
             phonemeAnalysis: null,
+            antiCheatAudit: null,
             provider: providerUsed,
             criteria: { pronunciation: 30, intonation: 30, vocabulary: 30, grammar: 30, fluency: 30, content: 20 }
           }),
@@ -1895,8 +1990,9 @@ Return JSON ONLY:
         }
       }
 
+      // Chỉ kích hoạt chống đọc văn bản ChatGPT khi đang ở chế độ nói tự do (isFreeSpeechMode = true)
       const [phonemeAudit, parsed] = await Promise.all([
-        analyzePhonemeLevelFromAudio(audioBase64, mimeType, transcript, targetPrompt, cefrLevel, geminiApiKey),
+        analyzePhonemeLevelFromAudio(audioBase64, mimeType, transcript, targetPrompt, cefrLevel, geminiApiKey, isFreeSpeechMode),
         callMultiProviderEvaluator(
           groqKeys,
           geminiApiKey,
@@ -1930,6 +2026,15 @@ Return JSON ONLY:
           650
         ),
       ]);
+
+      const antiCheatAudit = isFreeSpeechMode
+        ? resolveCombinedAntiCheatAudit(phonemeAudit, diagnostics)
+        : {
+            isScriptedReadingSuspected: false,
+            scriptedConfidence: 0,
+            detectedCues: [],
+            scriptedReadingReason: '',
+          };
 
       const prosodyEval = evaluateProsodyScore(
         studentPitchData,
@@ -1997,6 +2102,11 @@ Return JSON ONLY:
         }
       }
 
+      if (antiCheatAudit.isScriptedReadingSuspected) {
+        fluencyScore = Math.max(40, fluencyScore - 18);
+        contentScore = Math.max(40, contentScore - 16);
+      }
+
       const cappedGrammar = errorWordsList.length > 0
         ? Math.min(grammarScore, Math.max(42, 85 - proportionalGrammarDeduction))
         : grammarScore;
@@ -2047,6 +2157,10 @@ Return JSON ONLY:
         dynamicFeedback = `${dynamicFeedback} 🔬 Âm vị IPA: ${phonemeAudit.ipaFeedbackSummary}`;
       }
 
+      if (antiCheatAudit.isScriptedReadingSuspected) {
+        dynamicFeedback = `🚨 CẢNH BÁO ĐỌC VĂN BẢN SOẠN SẴN (${antiCheatAudit.scriptedConfidence}%): ${antiCheatAudit.scriptedReadingReason} | ${dynamicFeedback}`;
+      }
+
       const wordAnalysis = buildWordAnalysisArray(transcript, mergedDisplayErrors);
 
       return new Response(
@@ -2054,9 +2168,10 @@ Return JSON ONLY:
           score: calculatedScore,
           transcript: transcript,
           feedback: dynamicFeedback,
-          isWin: calculatedScore >= 70 && !isCompletelyOffTopic && !diagnostics.isParroting,
+          isWin: calculatedScore >= 70 && !isCompletelyOffTopic && !diagnostics.isParroting && !antiCheatAudit.isScriptedReadingSuspected,
           isOffTopic: isCompletelyOffTopic,
           isParroting: diagnostics.isParroting,
+          antiCheatAudit,
           speechMetrics: {
             wpm: diagnostics.wpm,
             effectiveWordCount: wordCount,
