@@ -1,4 +1,4 @@
-// api/grade-audio.ts (VipeSpeak-academy)
+// api/grade-audio.ts (VipeSpeak-academy - Balanced Precision Calibration)
 export const config = {
   runtime: 'edge',
 };
@@ -132,23 +132,10 @@ export function detectPhoneticTrap(
 }
 
 // =========================================================================
-// 🎓 TRẦN ĐIỂM CHUẨN HÓA THEO ĐỘ KHÓ CẤP ĐỘ CEFR CỦA ĐỀ BÀI
+// 🎓 ĐỒNG BỘ ĐIỂM TỔNG THEO ĐÚNG 6 TIÊU CHÍ RUBRICS (KHÔNG CẮT NGANG TRẦN)
 // =========================================================================
-const CEFR_DIFFICULTY_CAP: Record<string, number> = {
-  A1: 72,
-  A2: 80,
-  B1: 88,
-  B2: 94,
-  C1: 99,
-  C2: 100,
-};
-
-function applyCefrDifficultyCap(rawScore: number, cefrLevel: string, isPlacementExam: boolean = false): number {
-  if (isPlacementExam) {
-    return Math.min(100, Math.round(rawScore));
-  }
-  const cap = CEFR_DIFFICULTY_CAP[cefrLevel] ?? 94;
-  return Math.min(cap, Math.round(rawScore));
+function finalizeCalibratedScore(rawScore: number): number {
+  return Math.max(15, Math.min(100, Math.round(rawScore)));
 }
 
 // =========================================================================
@@ -284,21 +271,24 @@ This task requires SPONTANEOUS, UNSCRIPTED speech. Listen carefully to prosody a
       : `
 NOTE: This is a guided practice / Read-Aloud task. Do NOT flag for reading text; set "is_scripted_reading_suspected": false and "scripted_confidence": 0.`;
 
-    const promptText = `You are a calibrated Cambridge English Phonetics Examiner & Acoustic Forensics Auditor assessing a speaker (baseline CEFR ${cefrLevel}).
+    const promptText = `You are a strict, calibrated Cambridge English Phonetics Examiner & Acoustic Forensics Auditor assessing a speaker (baseline CEFR ${cefrLevel}).
 Listen carefully to the actual audio recording and evaluate the acoustic pronunciation, connected speech, stress, and intonation for the spoken words: "${transcript}"${cleanTarget ? ` (Target reference: "${cleanTarget}")` : ''}.
 
-CALIBRATION RULES:
-- If the speaker sounds like a native or near-native fluent speaker (natural connected speech, accurate stress, clear vowels/consonants, natural rhythm), award 92-99 and return an empty "phoneme_errors" array! Do NOT invent nitpicky errors for natural native reductions (like weak forms of "to", "and", "of", or flap-t in American English).
-- Only flag genuine non-native pronunciation errors:
+STRICT CALIBRATION RUBRIC (PREVENT SCORE INFLATION):
+- 92–98: Reserved ONLY for genuinely native or near-native C1–C2 delivery (effortless connected speech, crisp final consonants, accurate word/sentence stress, natural pitch movement, zero Vietnamese-accented vowel substitutions).
+- 82–90: Clear, intelligible B2 pronunciation with good stress and mostly accurate vowels/consonants, but noticeable non-native accent or minor final-consonant softening.
+- 70–81: Average B1 learner pronunciation—understandable, but frequent dropped endings (-ed, -s, /t/, /d/, /k/), flat syllable-timed rhythm, or short/long vowel confusion.
+- 45–69: Heavy pronunciation errors, choppy word-by-word reading, or mispronounced key words.
+- Do NOT invent nitpicky errors for natural native reductions (like weak forms of "to", "and", "of", or flap-t in American English), but DO catch real learner pronunciation slips:
   1. FINAL_CONSONANT: Dropped final consonants (/t/, /d/, /k/, /s/, /z/, /v/, /-ed/, /-s/).
-  2. VOWEL_QUALITY: Clear short/long vowel confusion (/ɪ/ vs /iː/, /æ/ vs /e/).
+  2. VOWEL_QUALITY: Short/long vowel confusion (/ɪ/ vs /iː/, /æ/ vs /e/, /ʊ/ vs /uː/).
   3. CONSONANT_CLUSTER: Broken consonant clusters (/tr/, /st/, /θ/, /ð/, /ʃ/, /tʃ/).
   4. WORD_STRESS: Misplaced primary stress on multi-syllable words.
 ${scriptedAuditInstruction}
 
 Return ONLY valid JSON:
 {
-  "phoneme_accuracy_score": number_40_to_100,
+  "phoneme_accuracy_score": number_40_to_99,
   "ipa_feedback_summary_vi": "Nhận xét ngắn gọn 1 câu bằng tiếng Việt về độ chuẩn âm vị, nối âm và trọng âm từ",
   "phoneme_errors": [
     {
@@ -359,10 +349,17 @@ Return ONLY valid JSON:
       : 0;
     const suspected = checkScriptedReading && (Boolean(parsed.is_scripted_reading_suspected) || rawScriptConf >= 75);
 
+    let rawPhonemeScore = typeof parsed.phoneme_accuracy_score === 'number'
+      ? Math.max(30, Math.min(99, Math.round(parsed.phoneme_accuracy_score)))
+      : 75;
+
+    // Nếu phát hiện lỗi âm vị cụ thể, không để điểm âm vị vượt quá 89 - 4 * số lỗi
+    if (mappedErrors.length > 0) {
+      rawPhonemeScore = Math.min(rawPhonemeScore, Math.max(48, 89 - mappedErrors.length * 4));
+    }
+
     return {
-      phonemeAccuracyScore: typeof parsed.phoneme_accuracy_score === 'number'
-        ? Math.max(30, Math.min(100, Math.round(parsed.phoneme_accuracy_score)))
-        : 78,
+      phonemeAccuracyScore: rawPhonemeScore,
       ipaFeedbackSummary: String(parsed.ipa_feedback_summary_vi || '').trim(),
       phonemeErrors: mappedErrors,
       scriptedReadingAudit: {
@@ -541,15 +538,15 @@ interface CefrWpmBenchmark {
 
 function getCefrWpmBenchmark(cefrLevel: string): CefrWpmBenchmark {
   if (cefrLevel === 'A1' || cefrLevel === 'A2') {
-    return { minAcceptable: 55, idealLow: 75, idealHigh: 130, targetMinWords: 22 };
+    return { minAcceptable: 55, idealLow: 75, idealHigh: 130, targetMinWords: 24 };
   }
   if (cefrLevel === 'C1' || cefrLevel === 'C2') {
-    return { minAcceptable: 90, idealLow: 120, idealHigh: 185, targetMinWords: 45 };
+    return { minAcceptable: 90, idealLow: 120, idealHigh: 185, targetMinWords: 48 };
   }
   if (cefrLevel === 'B2') {
-    return { minAcceptable: 80, idealLow: 105, idealHigh: 170, targetMinWords: 38 };
+    return { minAcceptable: 80, idealLow: 105, idealHigh: 170, targetMinWords: 40 };
   }
-  return { minAcceptable: 72, idealLow: 95, idealHigh: 155, targetMinWords: 30 };
+  return { minAcceptable: 72, idealLow: 95, idealHigh: 155, targetMinWords: 32 };
 }
 
 interface AdvancedSpeechDiagnostics {
@@ -650,7 +647,7 @@ function analyzeSpeechDiagnostics(
   const contentTokens = effectiveWords.filter((w) => !stopWords.has(w) && w.length >= 3);
   const uniqueContentTokens = new Set(contentTokens);
   const ttrRatio = contentTokens.length > 0 ? uniqueContentTokens.size / contentTokens.length : 1;
-  const ttrScore = Math.min(100, Math.max(45, Math.round(ttrRatio * 100)));
+  const ttrScore = Math.min(98, Math.max(45, Math.round(ttrRatio * 96)));
 
   const discourseMarkers = new Set([
     'furthermore', 'moreover', 'consequently', 'therefore', 'however', 'nevertheless',
@@ -666,7 +663,6 @@ function analyzeSpeechDiagnostics(
     if (discourseMarkers.has(tok)) academicConnectorCount++;
   });
 
-  // Heuristic phát hiện văn bản ChatGPT (nhiều từ nối văn viết + 0 từ đệm + 0 vấp từ trên lượt nói >= 32 từ)
   const lowerFull = meta.transcript.toLowerCase();
   const llmEssayPhrases = [
     'furthermore', 'moreover', 'it is undeniable', 'in conclusion', 'on the other hand',
@@ -689,7 +685,7 @@ function analyzeSpeechDiagnostics(
   if (isParroting) {
     diagnosticNotes.push('⚠️ Bạn mới chỉ lặp lại câu hỏi đề bài hoặc chưa triển khai nội dung trả lời thực chất; hãy nêu rõ ý tưởng của riêng mình.');
   }
-  if (disfluencyRatio > 0.14 && (fillerCount + stutterCount) >= 3) {
+  if (disfluencyRatio > 0.12 && (fillerCount + stutterCount) >= 2) {
     diagnosticNotes.push(`Có ${fillerCount + stutterCount} lần dùng từ đệm ("uh/um") hoặc lặp từ vấp, làm giảm độ trôi chảy.`);
   }
   if (isTooSlow && wpm !== null) {
@@ -776,7 +772,7 @@ export function evaluateProsodyScore(
 ): { score: number; feedback: string } {
   if (studentPitch.length >= 5 && referencePitch.length >= 5) {
     const distance = computeDTWDistance(studentPitch, referencePitch);
-    const prosodyScore = Math.max(35, Math.min(100, Math.round(100 - distance * 14)));
+    const prosodyScore = Math.max(35, Math.min(98, Math.round(98 - distance * 14)));
     let feedback = '';
     if (prosodyScore >= 85) {
       feedback = '🌟 Ngữ điệu và trọng âm rất tự nhiên, bám sát ngữ điệu người bản xứ!';
@@ -788,24 +784,26 @@ export function evaluateProsodyScore(
     return { score: prosodyScore, feedback };
   }
 
-  let dynamicProsody = 74 + Math.round(acousticBonus * 1.2);
+  let dynamicProsody = 68 + Math.round(acousticBonus * 1.1);
   if (typeof phonemeScore === 'number') {
-    dynamicProsody = Math.round(dynamicProsody * 0.4 + phonemeScore * 0.6);
+    dynamicProsody = Math.round(dynamicProsody * 0.35 + phonemeScore * 0.65);
   }
   if (diagnostics) {
     if (diagnostics.wpm !== null) {
       if (diagnostics.wpm >= diagnostics.wpmBenchmark.idealLow && diagnostics.wpm <= diagnostics.wpmBenchmark.idealHigh) {
-        dynamicProsody += 6;
+        dynamicProsody += 5;
       } else if (diagnostics.isTooSlow) {
-        dynamicProsody -= 10;
+        dynamicProsody -= 12;
       }
     }
-    if (diagnostics.hasLongPause) dynamicProsody -= 8;
-    if (diagnostics.fillerCount >= 3) dynamicProsody -= Math.min(12, diagnostics.fillerCount * 3);
-    if (diagnostics.academicConnectorCount >= 1) dynamicProsody += 3;
+    if (diagnostics.hasLongPause) dynamicProsody -= 10;
+    if (diagnostics.fillerCount + diagnostics.stutterCount >= 2) {
+      dynamicProsody -= Math.min(15, (diagnostics.fillerCount + diagnostics.stutterCount) * 3);
+    }
+    if (diagnostics.academicConnectorCount >= 1) dynamicProsody += 2;
   }
 
-  const clampedScore = Math.max(45, Math.min(98, dynamicProsody));
+  const clampedScore = Math.max(42, Math.min(97, dynamicProsody));
   return {
     score: clampedScore,
     feedback: clampedScore >= 85
@@ -863,7 +861,7 @@ function evaluateTopicRelevance(transcript: string, targetPrompt: string): Topic
   if (promptKeywords.length === 0) {
     return {
       isOffTopic: false,
-      relevanceScore: 88,
+      relevanceScore: 84,
       matchedKeywords: [],
       missingKeywords: [],
       feedbackNote: '',
@@ -908,8 +906,8 @@ function evaluateTopicRelevance(transcript: string, targetPrompt: string): Topic
     };
   }
 
-  const effectiveRatio = isSemanticDomainMatch ? Math.max(matchRatio, 0.8) : Math.max(matchRatio, 0.55);
-  const computedScore = Math.min(98, Math.max(72, Math.round(68 + effectiveRatio * 30)));
+  const effectiveRatio = isSemanticDomainMatch ? Math.max(matchRatio, 0.72) : Math.max(matchRatio, 0.50);
+  const computedScore = Math.min(95, Math.max(68, Math.round(64 + effectiveRatio * 30)));
   return {
     isOffTopic: false,
     relevanceScore: computedScore,
@@ -969,7 +967,6 @@ function isValidConversationalEllipsis(sentLower: string, sTokens: string[]): bo
   const firstTwo = `${sTokens[0] || ''} ${sTokens[1] || ''}`.trim();
   const firstThree = `${sTokens[0] || ''} ${sTokens[1] || ''} ${sTokens[2] || ''}`.trim();
 
-  // 1. Cấu trúc đề xuất / gợi ý tự nhiên (không cần S + V): How about..., What about..., Why not...
   if (
     firstTwo === 'how about' ||
     firstTwo === 'what about' ||
@@ -985,7 +982,6 @@ function isValidConversationalEllipsis(sentLower: string, sTokens: string[]): bo
     return true;
   }
 
-  // 2. Các cụm từ phản hồi / chào hỏi / cảm thán tự nhiên trong hội thoại
   const conversationalPhrases = [
     'nice to meet you',
     'glad to meet you',
@@ -1205,19 +1201,23 @@ function getCefrGrammarRubricInstruction(cefrLevel: string): string {
     case 'A1':
     case 'A2':
       return `CEFR ${cefrLevel} Baseline:
-- Evaluate grammatical accuracy and naturalness honestly across the ENTIRE 40–99 spectrum.
-- IMPORTANT: If the speaker speaks like a native or advanced C1/C2 speaker (even on an A1/A2 prompt), award 92–99! Do NOT cap advanced/native speakers just because the prompt is simple.`;
+- Score honestly across the FULL 40–98 spectrum (do NOT inflate mediocre answers to 95+).
+- 90–98: Reserved ONLY for completely natural, error-free, idiomatic delivery with rich vocabulary.
+- 78–89: Good, clear A2/B1 communication with minor repetitions or simple sentence patterns.
+- 55–77: Noticeable grammar/word-choice slips or choppy delivery.`;
     case 'B1':
     case 'B2':
       return `CEFR ${cefrLevel} Baseline:
-- Evaluate grammatical accuracy, tense control, and natural phrasing across the ENTIRE 40–99 spectrum.
-- If the speaker demonstrates effortless C1/C2 fluency, idiomatic vocabulary, and error-free syntax, award 92–99!`;
+- Score honestly across the FULL 40–98 spectrum (do NOT inflate average answers to 95+).
+- 90–98: Effortless C1/C2 fluency, varied complex clauses, natural connectors, zero grammar errors.
+- 78–89: Solid B1/B2 performance with clear ideas and minor tense/preposition slips.
+- 55–77: Basic repetitive structures, hesitation, or frequent grammatical errors.`;
     case 'C1':
     case 'C2':
     default:
       return `CEFR ${cefrLevel} Baseline:
-- Evaluate syntactic flexibility, natural idiomatic phrasing, cohesion, and complex structures across the 40–99 spectrum.
-- Reward both academic structures (Conditionals, Inversion, Passive, Relative Clauses) AND authentic native idiomatic fluency with 92–99.`;
+- Evaluate syntactic flexibility, natural idiomatic phrasing, cohesion, and complex structures across the 40–98 spectrum.
+- Reward both academic structures (Conditionals, Inversion, Passive, Relative Clauses) AND authentic native idiomatic fluency with 90–98.`;
   }
 }
 
@@ -1363,10 +1363,6 @@ export default async function handler(req: Request) {
     const targetPrompt = formData.get('prompt') || formData.get('targetSentence') || '';
     const stationType = (formData.get('stationType') || 'STATION_1').toUpperCase();
     const cefrLevel = (formData.get('level') || 'B2').toUpperCase();
-
-    const isPlacementExam =
-      targetPrompt.toLowerCase().includes('cefr assessment') ||
-      targetPrompt.toLowerCase().includes('please read aloud clearly:');
 
     let studentPitchData: number[] = [];
     let referencePitchData: number[] = [];
@@ -1567,12 +1563,12 @@ export default async function handler(req: Request) {
           const spokeWordB = isWordSpoken(wordB, spokenWords);
 
           if (spokeWordA && spokeWordB) {
-            calculatedScore = Math.min(100, 88 + Math.round(acousticQualityBonus * 0.8));
+            calculatedScore = Math.min(98, 86 + Math.round(acousticQualityBonus * 0.65));
             feedback = `🌟 Xuất sắc! Bạn đã phát âm phân biệt rất rõ cả cặp từ "${wordA}" và "${wordB}".`;
           } else if (spokeWordA || spokeWordB) {
             const matchedWord = spokeWordA ? wordA : wordB;
-            calculatedScore = Math.min(88, Math.max(72, 75 + Math.round(acousticQualityBonus * 0.8)));
-            feedback = `👍 Bạn đã phát âm tốt từ "${matchedWord}". (Mẹo: Thử đọc cả cặp "${wordA} - ${wordB}" để đạt điểm tối đa 100 nhé!)`;
+            calculatedScore = Math.min(86, Math.max(70, 72 + Math.round(acousticQualityBonus * 0.7)));
+            feedback = `👍 Bạn đã phát âm tốt từ "${matchedWord}". (Mẹo: Thử đọc cả cặp "${wordA} - ${wordB}" để đạt điểm tối đa nhé!)`;
           } else {
             calculatedScore = Math.max(20, Math.round(acousticQualityBonus * 2));
             feedback = `❌ Chưa nhận diện đúng cặp từ mục tiêu. AI nghe thành: "${transcript}".`;
@@ -1590,12 +1586,12 @@ export default async function handler(req: Request) {
           calculatedScore = Math.max(20, acousticQualityBonus * 2);
           feedback = `❌ Phát âm chưa đúng câu mẫu. AI nghe được: "${transcript}".`;
         } else {
-          const lexicalPron = Math.min(100, Math.round(ratio * 86 + acousticQualityBonus));
+          const lexicalPron = Math.min(98, Math.round(ratio * 84 + acousticQualityBonus * 0.8));
           calculatedScore = phonemeAudit
             ? Math.round(lexicalPron * 0.45 + phonemeAudit.phonemeAccuracyScore * 0.55)
             : lexicalPron;
-          if (ratio >= 0.92 && (!phonemeAudit || phonemeAudit.phonemeErrors.length === 0)) {
-            calculatedScore = Math.max(calculatedScore, 93);
+          if (ratio >= 0.95 && (!phonemeAudit || phonemeAudit.phonemeErrors.length === 0) && (phonemeAudit?.phonemeAccuracyScore ?? 0) >= 90) {
+            calculatedScore = Math.max(calculatedScore, 92);
           }
           feedback = `Phát âm chuẩn xác ${matchedCount}/${targetWords.length} từ mục tiêu.` +
             (phonemeAudit?.ipaFeedbackSummary ? ` ${phonemeAudit.ipaFeedbackSummary}` : '');
@@ -1621,11 +1617,11 @@ export default async function handler(req: Request) {
           provider: providerUsed,
           criteria: {
             pronunciation: calculatedScore,
-            intonation: Math.min(98, Math.max(68, calculatedScore)),
-            vocabulary: Math.max(85, calculatedScore),
-            grammar: Math.max(90, calculatedScore),
-            fluency: Math.min(98, Math.max(68, calculatedScore)),
-            content: 92
+            intonation: Math.min(97, Math.max(65, calculatedScore - 2)),
+            vocabulary: Math.max(82, calculatedScore),
+            grammar: Math.max(85, calculatedScore),
+            fluency: Math.min(97, Math.max(65, calculatedScore - 2)),
+            content: Math.max(80, calculatedScore)
           }
         }),
         {
@@ -1670,18 +1666,18 @@ export default async function handler(req: Request) {
         calculatedScore = Math.max(15, acousticQualityBonus);
         feedback = `❌ Chưa đuổi kịp ngữ điệu của Bóng Ma. AI nghe được: "${transcript}".`;
       } else if (accuracyRatio >= 0.85) {
-        calculatedScore = Math.min(100, 88 + Math.round(acousticQualityBonus * 0.8));
+        calculatedScore = Math.min(98, Math.round(accuracyRatio * 84 + acousticQualityBonus * 0.7));
         feedback = `🌟 Xuất sắc! Bạn đã bắt kịp nhịp điệu (${matchedCount}/${targetWords.length} từ). ${prosodyResult.feedback}`;
       } else if (accuracyRatio >= 0.6) {
-        calculatedScore = Math.min(87, Math.round(accuracyRatio * 75 + acousticQualityBonus));
+        calculatedScore = Math.min(85, Math.round(accuracyRatio * 74 + acousticQualityBonus * 0.8));
         feedback = `👍 Khá tốt! Đã theo kịp đa số từ (${matchedCount}/${targetWords.length}). ${prosodyResult.feedback}`;
       } else {
-        calculatedScore = Math.max(30, Math.round(accuracyRatio * 60 + acousticQualityBonus));
+        calculatedScore = Math.max(30, Math.round(accuracyRatio * 58 + acousticQualityBonus));
         feedback = `⚠️ Rớt nhịp khá nhiều (${matchedCount}/${targetWords.length} từ). Hãy dùng tính năng Cứu hộ Oasis để tập nối âm chậm nhé!`;
       }
 
       const prosodyBoost = prosodyResult.score;
-      const s3LexicalPron = Math.min(100, Math.round(accuracyRatio * 90 + acousticQualityBonus));
+      const s3LexicalPron = Math.min(98, Math.round(accuracyRatio * 86 + acousticQualityBonus * 0.7));
       const s3FinalPron = phonemeAudit
         ? Math.round(s3LexicalPron * 0.5 + phonemeAudit.phonemeAccuracyScore * 0.5)
         : s3LexicalPron;
@@ -1706,10 +1702,10 @@ export default async function handler(req: Request) {
           criteria: {
             pronunciation: s3FinalPron,
             intonation: prosodyBoost,
-            vocabulary: 85,
-            grammar: 88,
-            fluency: Math.min(100, Math.round((accuracyRatio * 0.6 + (prosodyBoost / 100) * 0.4) * 100)),
-            content: 92
+            vocabulary: Math.max(78, Math.round(accuracyRatio * 92)),
+            grammar: Math.max(80, Math.round(accuracyRatio * 94)),
+            fluency: Math.min(98, Math.round((accuracyRatio * 0.6 + (prosodyBoost / 100) * 0.4) * 96)),
+            content: Math.max(80, Math.round(accuracyRatio * 95))
           }
         }),
         {
@@ -1766,21 +1762,20 @@ export default async function handler(req: Request) {
         }
       });
 
-      let grammarScore = !hasMainVerbS4 ? 52 : 86;
-      let vocabScore = Math.min(96, Math.round(diagnostics.ttrScore * 0.88 + diagnostics.academicConnectorCount * 4));
+      let grammarScore = !hasMainVerbS4 ? 52 : 78;
+      let vocabScore = Math.min(92, Math.round(diagnostics.ttrScore * 0.82 + diagnostics.academicConnectorCount * 3));
       let contentScore = topicCheck.relevanceScore;
 
-      // Ở Academy Station 4, tắt checkScriptedReading (false) để học viên luyện đọc mẫu câu tình huống không bị phạt
       const [phonemeAudit, parsed] = await Promise.all([
         analyzePhonemeLevelFromAudio(audioBase64, mimeType, transcript, targetPrompt, cefrLevel, geminiApiKey, false),
         callMultiProviderEvaluator(
           groqKeys,
           geminiApiKey,
-          `You are an expert Cambridge/IELTS speaking examiner evaluating a speaker on a prompt.
+          `You are a strict, calibrated Cambridge/IELTS speaking examiner evaluating a speaker on a prompt.
 ${getCefrGrammarRubricInstruction(cefrLevel)}
 CRITICAL CHECKS:
-1. Evaluate semantic relevance against the prompt topic ("${targetPrompt}"). Do NOT penalize concise, natural, well-expressed answers.
-2. Use the FULL 45–99 scoring range honestly. If the speaker sounds like an educated native or C1/C2 speaker with natural rhythm, accurate grammar, and clear ideas, award 92–99!
+1. Evaluate semantic relevance against the prompt topic ("${targetPrompt}").
+2. Avoid score inflation: reserve 90–98 strictly for rich, natural, error-free C1/C2 delivery; score solid B1/B2 answers in the 76–88 range.
 3. Set "word" in "detected_errors" to the EXACT single offending word from the transcript (leave empty if none).
 Return JSON ONLY:
 {
@@ -1808,19 +1803,22 @@ Return JSON ONLY:
       );
       const intonationScore = prosodyEval.score;
 
-      let baseFluency = Math.min(98, Math.max(45, 65 + Math.min(30, wordCount)));
+      let baseFluency = Math.min(94, Math.max(45, 62 + Math.min(26, Math.round(wordCount * 0.65))));
       if (diagnostics.wpm !== null) {
         if (diagnostics.wpm >= diagnostics.wpmBenchmark.idealLow && diagnostics.wpm <= diagnostics.wpmBenchmark.idealHigh) {
-          baseFluency = Math.min(99, baseFluency + 8);
+          baseFluency = Math.min(96, baseFluency + 5);
         } else if (diagnostics.isTooSlow) {
-          baseFluency = Math.max(38, baseFluency - 12);
+          baseFluency = Math.max(38, baseFluency - 14);
         }
       }
       if (diagnostics.hasLongPause) baseFluency = Math.max(38, baseFluency - 10);
+      if (diagnostics.fillerCount + diagnostics.stutterCount >= 2) {
+        baseFluency = Math.max(38, baseFluency - Math.min(16, (diagnostics.fillerCount + diagnostics.stutterCount) * 4));
+      }
 
-      let basePronunciation = Math.min(100, Math.max(68, 76 + acousticQualityBonus * 1.4));
+      let basePronunciation = Math.min(96, Math.max(62, 68 + Math.round(acousticQualityBonus * 1.1)));
       if (phonemeAudit) {
-        basePronunciation = Math.round(basePronunciation * 0.4 + phonemeAudit.phonemeAccuracyScore * 0.6);
+        basePronunciation = Math.round(basePronunciation * 0.35 + phonemeAudit.phonemeAccuracyScore * 0.65);
       }
 
       let dynamicFeedback = '';
@@ -1829,7 +1827,7 @@ Return JSON ONLY:
       if (parsed) {
         if (typeof parsed.is_off_topic === 'boolean') isOffTopicFinal = parsed.is_off_topic;
         if (typeof parsed.vocab_score === 'number') {
-          vocabScore = isOffTopicFinal ? Math.min(25, parsed.vocab_score) : Math.round(parsed.vocab_score * 0.75 + vocabScore * 0.25);
+          vocabScore = isOffTopicFinal ? Math.min(25, parsed.vocab_score) : Math.round(parsed.vocab_score * 0.72 + vocabScore * 0.28);
         }
         if (typeof parsed.grammar_score === 'number') grammarScore = parsed.grammar_score;
         if (typeof parsed.content_score === 'number') {
@@ -1847,26 +1845,20 @@ Return JSON ONLY:
         }
       }
 
-      const effectiveErrorPenalty = Math.min(28, Math.round((errorWordsList.length / Math.max(15, wordCount)) * 120));
+      const effectiveErrorPenalty = Math.min(30, Math.round((errorWordsList.length / Math.max(15, wordCount)) * 130));
       const finalGrammar = Math.max(38, grammarScore - effectiveErrorPenalty);
       const mergedDisplayErrors = mergePhonemeErrorsIntoList(errorWordsList, phonemeAudit);
       const finalPronunciation = mergedDisplayErrors.length > 0
-        ? Math.max(48, basePronunciation - Math.min(16, Math.round((mergedDisplayErrors.length / Math.max(15, wordCount)) * 75)))
+        ? Math.max(48, basePronunciation - Math.min(18, Math.round((mergedDisplayErrors.length / Math.max(15, wordCount)) * 80)))
         : basePronunciation;
 
-      calculatedScore = Math.max(
-        20,
-        Math.min(
-          99,
-          Math.round(
-            finalPronunciation * 0.22 +
-            intonationScore * 0.20 +
-            baseFluency * 0.16 +
-            vocabScore * 0.14 +
-            finalGrammar * 0.14 +
-            contentScore * 0.14
-          )
-        )
+      calculatedScore = finalizeCalibratedScore(
+        finalPronunciation * 0.24 +
+        intonationScore * 0.18 +
+        baseFluency * 0.16 +
+        vocabScore * 0.14 +
+        finalGrammar * 0.14 +
+        contentScore * 0.14
       );
 
       if (isOffTopicFinal) {
@@ -1874,9 +1866,7 @@ Return JSON ONLY:
       } else if (diagnostics.isParroting) {
         calculatedScore = Math.min(40, calculatedScore);
       } else if (wordCount < 8 || !hasMainVerbS4) {
-        calculatedScore = Math.min(42, calculatedScore);
-      } else {
-        calculatedScore = applyCefrDifficultyCap(calculatedScore, cefrLevel, isPlacementExam);
+        calculatedScore = Math.min(45, calculatedScore);
       }
 
       if (!dynamicFeedback) {
@@ -1963,9 +1953,29 @@ Return JSON ONLY:
       const lowerPrompt = targetPrompt.toLowerCase();
       const isFreeSpeechMode = lowerPrompt.includes('mode: free_speech');
 
+      // Miễn trừ lỗi nhại đề khi học viên đang thực hành chế độ [Đọc Mẫu]
+      if (!isFreeSpeechMode) {
+        diagnostics.isParroting = false;
+      }
+
       const targetCleanWords = !isFreeSpeechMode
-        ? lowerPrompt.replace(/[^a-z0-9\s']/g, ' ').split(/\s+/).filter(Boolean)
+        ? lowerPrompt
+            .replace(/context\s*\(vi\)\s*:[^|]*/gi, ' ')
+            .replace(/level\s*:\s*[a-c][1-2]/gi, ' ')
+            .replace(/[^a-z0-9\s']/g, ' ')
+            .split(/\s+/)
+            .filter(Boolean)
         : [];
+
+      // Đo tỷ lệ đọc khớp văn bản mẫu (khi ở chế độ [Đọc Mẫu]) để tránh đọc sai chữ vẫn được 99 điểm
+      let readAloudMatchRatio = 1;
+      if (!isFreeSpeechMode && targetCleanWords.length >= 6) {
+        let matchedTargetCount = 0;
+        targetCleanWords.forEach((tw) => {
+          if (isWordSpoken(tw, spokenWords)) matchedTargetCount++;
+        });
+        readAloudMatchRatio = matchedTargetCount / targetCleanWords.length;
+      }
 
       const topicCheck = evaluateTopicRelevance(transcript, targetPrompt);
 
@@ -1986,14 +1996,14 @@ Return JSON ONLY:
 
       let dynamicFeedback = '';
       let advancedStructuresUsed: string[] = [];
-      let isCompletelyOffTopic = topicCheck.isOffTopic;
+      let isCompletelyOffTopic = isFreeSpeechMode ? topicCheck.isOffTopic : false;
 
       const hasMainVerb = hasSentenceMainVerb(diagnostics.effectiveWords);
       const hasNoErrors = errorWordsList.length === 0;
-      const proportionalGrammarDeduction = Math.min(35, Math.round((errorWordsList.length / Math.max(12, wordCount)) * 140));
+      const proportionalGrammarDeduction = Math.min(35, Math.round((errorWordsList.length / Math.max(12, wordCount)) * 145));
       const targetFullWords = diagnostics.wpmBenchmark.targetMinWords;
       const targetMinWords = Math.max(14, Math.round(targetFullWords * 0.45));
-      const cefrCompleteness = Math.min(1.2, wordCount / targetFullWords);
+      const cefrCompleteness = Math.min(1.15, wordCount / targetFullWords);
 
       let baseGrammar: number;
       let baseVocab: number;
@@ -2003,8 +2013,17 @@ Return JSON ONLY:
       if (isCompletelyOffTopic || diagnostics.isParroting) {
         baseContent = 20;
         baseVocab = 25;
-        baseGrammar = hasNoErrors ? 88 : Math.max(45, 80 - proportionalGrammarDeduction);
-        baseFluency = Math.min(90, Math.max(45, 55 + Math.min(25, Math.floor(wordCount / 2))));
+        baseGrammar = hasNoErrors ? 82 : Math.max(45, 76 - proportionalGrammarDeduction);
+        baseFluency = Math.min(86, Math.max(45, 55 + Math.min(25, Math.floor(wordCount / 2))));
+      } else if (!isFreeSpeechMode) {
+        // Thang chuẩn hóa cho bài [Đọc Mẫu] Trạm 2 dựa trên độ chuẩn xác văn bản & nhịp đọc
+        const fidelityScore = Math.max(35, Math.min(97, Math.round(readAloudMatchRatio * 96)));
+        baseContent = fidelityScore;
+        baseVocab = Math.max(50, Math.min(96, fidelityScore));
+        baseGrammar = hasNoErrors
+          ? Math.max(55, Math.min(97, fidelityScore))
+          : Math.max(42, fidelityScore - proportionalGrammarDeduction);
+        baseFluency = Math.max(50, Math.min(95, Math.round(68 + cefrCompleteness * 20)));
       } else if (wordCount < 8 || !hasMainVerb) {
         baseContent = Math.min(35, wordCount * 4);
         baseVocab = Math.min(40, wordCount * 5);
@@ -2012,52 +2031,55 @@ Return JSON ONLY:
         baseGrammar = !hasMainVerb ? 48 : (hasNoErrors ? 64 : Math.max(30, 55 - proportionalGrammarDeduction));
       } else if (wordCount < targetMinWords) {
         const shortRatio = wordCount / targetMinWords;
-        baseContent = Math.round(58 + shortRatio * 24);
-        baseVocab = Math.min(84, Math.round(diagnostics.ttrScore * 0.68 + shortRatio * 20));
-        baseFluency = Math.round(60 + shortRatio * 24);
-        baseGrammar = hasNoErrors ? Math.round(76 + shortRatio * 14) : Math.max(42, 70 - proportionalGrammarDeduction);
+        baseContent = Math.round(56 + shortRatio * 22);
+        baseVocab = Math.min(80, Math.round(diagnostics.ttrScore * 0.65 + shortRatio * 18));
+        baseFluency = Math.round(58 + shortRatio * 22);
+        baseGrammar = hasNoErrors ? Math.round(72 + shortRatio * 14) : Math.max(42, 68 - proportionalGrammarDeduction);
       } else {
-        const depthBonus = Math.min(16, Math.round(cefrCompleteness * 14));
-        const connectorBonus = Math.min(6, diagnostics.academicConnectorCount * 2);
+        const depthBonus = Math.min(13, Math.round(cefrCompleteness * 11));
+        const connectorBonus = Math.min(5, diagnostics.academicConnectorCount * 2);
 
         baseContent = hasNoErrors
-          ? Math.min(99, Math.max(topicCheck.relevanceScore, 82 + depthBonus + connectorBonus))
-          : Math.max(60, Math.min(88, topicCheck.relevanceScore + Math.round(depthBonus * 0.5) - errorWordsList.length * 4));
+          ? Math.min(95, Math.max(topicCheck.relevanceScore, 76 + depthBonus + connectorBonus))
+          : Math.max(58, Math.min(84, topicCheck.relevanceScore + Math.round(depthBonus * 0.4) - errorWordsList.length * 4));
 
         baseGrammar = hasNoErrors
-          ? Math.min(99, 84 + depthBonus + Math.min(4, diagnostics.academicConnectorCount * 2))
-          : Math.max(45, 84 - proportionalGrammarDeduction);
+          ? Math.min(95, 78 + depthBonus + Math.min(4, diagnostics.academicConnectorCount * 2))
+          : Math.max(45, 78 - proportionalGrammarDeduction);
 
-        baseVocab = Math.min(99, Math.max(72, Math.round(diagnostics.ttrScore * 0.88 + connectorBonus + Math.min(10, depthBonus * 0.6))));
-        baseFluency = Math.min(99, Math.max(76, 78 + depthBonus + connectorBonus));
+        baseVocab = Math.min(94, Math.max(68, Math.round(diagnostics.ttrScore * 0.82 + connectorBonus + Math.min(8, depthBonus * 0.5))));
+        baseFluency = Math.min(95, Math.max(70, 72 + depthBonus + connectorBonus));
       }
 
       if (diagnostics.wpm !== null) {
         if (diagnostics.wpm >= diagnostics.wpmBenchmark.idealLow && diagnostics.wpm <= diagnostics.wpmBenchmark.idealHigh && wordCount >= 12) {
-          baseFluency = Math.min(99, baseFluency + 6);
+          baseFluency = Math.min(97, baseFluency + 4);
         } else if (diagnostics.isTooSlow) {
-          baseFluency = Math.max(36, baseFluency - 12);
+          baseFluency = Math.max(36, baseFluency - 14);
         }
       }
+      if (diagnostics.hasLongPause) baseFluency = Math.max(38, baseFluency - 10);
+      if (diagnostics.fillerCount + diagnostics.stutterCount >= 2) {
+        baseFluency = Math.max(38, baseFluency - Math.min(15, (diagnostics.fillerCount + diagnostics.stutterCount) * 3));
+      }
 
-      // Chỉ kích hoạt chống đọc văn bản ChatGPT khi đang ở chế độ nói tự do (isFreeSpeechMode = true)
       const [phonemeAudit, parsed] = await Promise.all([
         analyzePhonemeLevelFromAudio(audioBase64, mimeType, transcript, targetPrompt, cefrLevel, geminiApiKey, isFreeSpeechMode),
         callMultiProviderEvaluator(
           groqKeys,
           geminiApiKey,
-          `You are a calibrated Cambridge & IELTS Speaking Examiner evaluating a speaker.
+          `You are a strict, calibrated Cambridge & IELTS Speaking Examiner evaluating a speaker.
 Target Prompt/Context: "${targetPrompt}".
 
 ${getCefrGrammarRubricInstruction(cefrLevel)}
 
-CRITICAL EVALUATION RULES:
-1. Evaluate semantic relevance, naturalness, and clarity against the prompt. Do NOT penalize concise, natural, native-like phrasing!
-2. FULL DYNAMIC SCORING SPECTRUM (40–99):
-   - Native / C1–C2 fluent response (effortless phrasing, zero grammar errors, natural rhythm): 92–99.
-   - Strong B2 response (clear structure, minor slips): 80–90.
-   - Basic / brief B1 response: 64–78.
-   - Weak / fragmented / error-heavy response: 40–60.
+CRITICAL EVALUATION RULES (ANTI-INFLATION):
+1. Evaluate semantic relevance, naturalness, and clarity against the prompt.
+2. FULL DYNAMIC SCORING SPECTRUM (40–98) — DO NOT INFLATE AVERAGE ANSWERS:
+   - Native / C1–C2 fluent response (effortless phrasing, zero grammar errors, rich vocabulary, natural rhythm): 90–98.
+   - Strong B2 response (clear structure, good vocabulary, minor slips): 80–89.
+   - Solid B1 / A2 response (understandable, simple structures, limited connectors): 68–79.
+   - Weak / fragmented / error-heavy response: 40–65.
 3. Set "word" in "detected_errors" to the EXACT SINGLE offending word from the transcript (leave empty if none).
 
 Return JSON ONLY:
@@ -2072,7 +2094,7 @@ Return JSON ONLY:
   ],
   "feedback_vi": "Nhận xét tiếng Việt cá nhân hóa 1-2 câu"
 }`,
-          `Baseline Level: ${cefrLevel}\nScenario: "${targetPrompt || 'General speaking context'}"\nSpeaker verbatim transcript (${wordCount} words, WPM: ${diagnostics.wpm ?? 'N/A'}, TTR: ${diagnostics.ttrScore}%): "${transcript}"`,
+          `Baseline Level: ${cefrLevel}\nMode: ${isFreeSpeechMode ? 'FREE_SPEECH' : 'READ_ALOUD_DIALOGUE'}\nScenario: "${targetPrompt || 'General speaking context'}"\nSpeaker verbatim transcript (${wordCount} words, WPM: ${diagnostics.wpm ?? 'N/A'}, TTR: ${diagnostics.ttrScore}%): "${transcript}"`,
           650
         ),
       ]);
@@ -2096,10 +2118,15 @@ Return JSON ONLY:
       const intonationScore = prosodyEval.score;
 
       let pronunciationScore = hasNoErrors
-        ? Math.min(99, Math.max(76, 78 + acousticQualityBonus * 1.4))
-        : Math.max(54, 76 + acousticQualityBonus - Math.min(18, Math.round((errorWordsList.length / Math.max(12, wordCount)) * 75)));
+        ? Math.min(95, Math.max(66, 68 + Math.round(acousticQualityBonus * 1.15)))
+        : Math.max(50, 68 + acousticQualityBonus - Math.min(18, Math.round((errorWordsList.length / Math.max(12, wordCount)) * 80)));
+
+      if (!isFreeSpeechMode && targetCleanWords.length >= 6) {
+        const readPron = Math.round(readAloudMatchRatio * 94);
+        pronunciationScore = Math.round(pronunciationScore * 0.4 + readPron * 0.6);
+      }
       if (phonemeAudit) {
-        pronunciationScore = Math.round(pronunciationScore * 0.4 + phonemeAudit.phonemeAccuracyScore * 0.6);
+        pronunciationScore = Math.round(pronunciationScore * 0.35 + phonemeAudit.phonemeAccuracyScore * 0.65);
       }
 
       let grammarScore = baseGrammar;
@@ -2107,22 +2134,22 @@ Return JSON ONLY:
       let contentScore = baseContent;
       let fluencyScore = baseFluency;
 
-      if (parsed) {
+      if (parsed && isFreeSpeechMode) {
         if (typeof parsed.is_off_topic === 'boolean') isCompletelyOffTopic = parsed.is_off_topic;
         if (typeof parsed.content_score === 'number') {
           contentScore = (isCompletelyOffTopic || diagnostics.isParroting)
             ? Math.min(20, parsed.content_score)
-            : Math.round(parsed.content_score * 0.75 + baseContent * 0.25);
+            : Math.round(parsed.content_score * 0.65 + baseContent * 0.35);
         }
         if (typeof parsed.grammar_score === 'number') {
           grammarScore = (errorWordsList.length === 0 && hasMainVerb && wordCount >= 10)
-            ? Math.round(parsed.grammar_score * 0.8 + baseGrammar * 0.2)
+            ? Math.round(parsed.grammar_score * 0.65 + baseGrammar * 0.35)
             : Math.min(parsed.grammar_score, baseGrammar);
         }
         if (typeof parsed.vocab_score === 'number') {
           vocabScore = (isCompletelyOffTopic || diagnostics.isParroting)
             ? Math.min(25, parsed.vocab_score)
-            : Math.round(parsed.vocab_score * 0.75 + baseVocab * 0.25);
+            : Math.round(parsed.vocab_score * 0.65 + baseVocab * 0.35);
         }
         if (Array.isArray(parsed.advanced_structures_used)) {
           advancedStructuresUsed = parsed.advanced_structures_used.filter((s: any) => typeof s === 'string' && s.trim().length > 0);
@@ -2158,43 +2185,40 @@ Return JSON ONLY:
       }
 
       const cappedGrammar = errorWordsList.length > 0
-        ? Math.min(grammarScore, Math.max(42, 85 - proportionalGrammarDeduction))
+        ? Math.min(grammarScore, Math.max(42, 84 - proportionalGrammarDeduction))
         : grammarScore;
 
       const mergedDisplayErrors = mergePhonemeErrorsIntoList(errorWordsList, phonemeAudit);
       const cappedPronunciation = mergedDisplayErrors.length > 0
-        ? Math.min(pronunciationScore, Math.max(48, 88 - Math.min(18, Math.round((mergedDisplayErrors.length / Math.max(12, wordCount)) * 75))))
+        ? Math.min(pronunciationScore, Math.max(48, 86 - Math.min(18, Math.round((mergedDisplayErrors.length / Math.max(12, wordCount)) * 80))))
         : pronunciationScore;
 
-      calculatedScore = Math.max(
-        20,
-        Math.min(
-          99,
-          Math.round(
-            cappedPronunciation * 0.24 +
-            intonationScore * 0.18 +
-            fluencyScore * 0.16 +
-            vocabScore * 0.14 +
-            cappedGrammar * 0.14 +
-            contentScore * 0.14
-          )
-        )
+      calculatedScore = finalizeCalibratedScore(
+        cappedPronunciation * 0.24 +
+        intonationScore * 0.18 +
+        fluencyScore * 0.16 +
+        vocabScore * 0.14 +
+        cappedGrammar * 0.14 +
+        contentScore * 0.14
       );
 
       if (isCompletelyOffTopic) {
         calculatedScore = Math.min(42, calculatedScore);
       } else if (diagnostics.isParroting) {
         calculatedScore = Math.min(40, calculatedScore);
-      } else if (wordCount < 8 || !hasMainVerb) {
+      } else if (isFreeSpeechMode && (wordCount < 8 || !hasMainVerb)) {
         calculatedScore = Math.min(45, calculatedScore);
-      } else if (wordCount < 14) {
+      } else if (isFreeSpeechMode && wordCount < 14) {
         calculatedScore = Math.min(72, calculatedScore);
-      } else {
-        calculatedScore = applyCefrDifficultyCap(calculatedScore, cefrLevel, isPlacementExam);
       }
 
       if (!dynamicFeedback) {
-        if (calculatedScore >= 90) {
+        if (!isFreeSpeechMode) {
+          const pct = Math.round(readAloudMatchRatio * 100);
+          dynamicFeedback = calculatedScore >= 88
+            ? `🌟 Đọc mẫu chuẩn xác (${pct}% từ khớp văn bản), phát âm rõ ràng và ngữ điệu tự nhiên.`
+            : `👍 Hoàn thành bài đọc mẫu (${pct}% từ khớp văn bản). Chú ý phát âm rõ âm cuối và ngắt nghỉ đúng nhịp để đạt điểm cao hơn!`;
+        } else if (calculatedScore >= 90) {
           dynamicFeedback = `🏆 Xuất sắc! Phát âm, ngữ điệu và diễn đạt đạt chuẩn C1–C2 / Native (${wordCount} từ).`;
         } else if (calculatedScore >= 80) {
           dynamicFeedback = `🌟 Khá giỏi! Diễn đạt tự nhiên (${wordCount} từ), bám sát chủ đề và phát âm rõ ràng.`;
