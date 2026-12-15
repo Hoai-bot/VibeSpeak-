@@ -1,4 +1,4 @@
-// api/grade-audio.ts (VipeSpeak-academy - Balanced Precision Calibration)
+// api/grade-audio.ts (VipeSpeak-academy - Balanced Precision Calibration v2)
 export const config = {
   runtime: 'edge',
 };
@@ -139,7 +139,7 @@ function finalizeCalibratedScore(rawScore: number): number {
 }
 
 // =========================================================================
-// 🛡️ BỘ ĐỆM RATE-LIMIT PHÒNG THI TẬP TRUNG (60 YÊU CẦU / 60 GIÂY / IP NAT)
+// 🛡️ BỘ ĐỆM RATE-LIMIT PHÒNG THI TẬP TRUNG (150 YÊU CẦU / 60 GIÂY / IP NAT)
 // =========================================================================
 interface RateLimitBucket {
   count: number;
@@ -147,7 +147,7 @@ interface RateLimitBucket {
 }
 const rateLimitMap = new Map<string, RateLimitBucket>();
 const RATE_LIMIT_WINDOW_MS = 60 * 1000;
-const MAX_REQUESTS_PER_WINDOW = 60;
+const MAX_REQUESTS_PER_WINDOW = 150;
 
 function checkRateLimit(clientIp: string): { allowed: boolean; remaining: number } {
   const now = Date.now();
@@ -167,7 +167,7 @@ function checkRateLimit(clientIp: string): { allowed: boolean; remaining: number
 }
 
 // =========================================================================
-// ⏱️ FETCH CÓ TIMEOUT CHỐNG TREO KHI NỘP BÀI RELAY / MẠNG CHẬM
+// ⏱️ FETCH CÓ TIMEOUT CHỐNG TREO KHI NỘP BÀI DÀI / MẠNG CHẬM
 // =========================================================================
 async function fetchWithTimeout(url: string, options: RequestInit, timeoutMs: number): Promise<Response> {
   const controller = new AbortController();
@@ -326,7 +326,7 @@ Return ONLY valid JSON:
           }
         })
       },
-      10500
+      15000
     );
 
     if (!res.ok) return null;
@@ -353,7 +353,6 @@ Return ONLY valid JSON:
       ? Math.max(30, Math.min(99, Math.round(parsed.phoneme_accuracy_score)))
       : 75;
 
-    // Nếu phát hiện lỗi âm vị cụ thể, không để điểm âm vị vượt quá 89 - 4 * số lỗi
     if (mappedErrors.length > 0) {
       rawPhonemeScore = Math.min(rawPhonemeScore, Math.max(48, 89 - mappedErrors.length * 4));
     }
@@ -404,7 +403,7 @@ async function transcribeAudioWithFallback(
           headers: { Authorization: `Bearer ${apiKey}` },
           body: whisperFormData,
         },
-        11000
+        22000
       );
 
       if (whisperResponse.ok) {
@@ -497,7 +496,7 @@ async function transcribeAudioWithFallback(
               }
             })
           },
-          12000
+          22000
         );
 
         if (geminiRes.ok) {
@@ -538,15 +537,15 @@ interface CefrWpmBenchmark {
 
 function getCefrWpmBenchmark(cefrLevel: string): CefrWpmBenchmark {
   if (cefrLevel === 'A1' || cefrLevel === 'A2') {
-    return { minAcceptable: 55, idealLow: 75, idealHigh: 130, targetMinWords: 24 };
+    return { minAcceptable: 55, idealLow: 75, idealHigh: 130, targetMinWords: 28 };
   }
   if (cefrLevel === 'C1' || cefrLevel === 'C2') {
-    return { minAcceptable: 90, idealLow: 120, idealHigh: 185, targetMinWords: 48 };
+    return { minAcceptable: 90, idealLow: 120, idealHigh: 185, targetMinWords: 52 };
   }
   if (cefrLevel === 'B2') {
-    return { minAcceptable: 80, idealLow: 105, idealHigh: 170, targetMinWords: 40 };
+    return { minAcceptable: 80, idealLow: 105, idealHigh: 170, targetMinWords: 45 };
   }
-  return { minAcceptable: 72, idealLow: 95, idealHigh: 155, targetMinWords: 32 };
+  return { minAcceptable: 72, idealLow: 95, idealHigh: 155, targetMinWords: 36 };
 }
 
 interface AdvancedSpeechDiagnostics {
@@ -950,7 +949,8 @@ function hasSentenceMainVerb(spokenWords: string[]): boolean {
     'learn', 'learns', 'learned', 'meet', 'meets', 'clean', 'cleans', 'cleaned',
     'travel', 'travels', 'traveled', 'cook', 'cooks', 'cooked', 'watch', 'watches', 'watched',
     'play', 'plays', 'played', 'read', 'ride', 'rode', 'enjoy', 'enjoys', 'enjoyed', 'prefer', 'prefers',
-    'connects', 'creates', 'reshaping', 'remain', 'remains', 'change', 'changes', 'changing'
+    'connects', 'creates', 'reshaping', 'remain', 'remains', 'change', 'changes', 'changing',
+    'forget', 'bring', 'start', 'starts'
   ]);
 
   for (let idx = 0; idx < spokenWords.length; idx++) {
@@ -964,42 +964,66 @@ function hasSentenceMainVerb(spokenWords: string[]): boolean {
 }
 
 function isValidConversationalEllipsis(sentLower: string, sTokens: string[]): boolean {
-  const firstTwo = `${sTokens[0] || ''} ${sTokens[1] || ''}`.trim();
-  const firstThree = `${sTokens[0] || ''} ${sTokens[1] || ''} ${sTokens[2] || ''}`.trim();
+  const cleanTokens = sTokens.filter(
+    (t) => !['um', 'uh', 'er', 'ah', 'oh', 'well', 'yeah', 'yes', 'no', 'okay', 'ok', 'sure', 'hey', 'hi'].includes(t)
+  );
+  if (cleanTokens.length <= 2) return true;
 
+  const firstOne = cleanTokens[0] || '';
+  const firstTwo = `${cleanTokens[0] || ''} ${cleanTokens[1] || ''}`.trim();
+  const firstThree = `${cleanTokens[0] || ''} ${cleanTokens[1] || ''} ${cleanTokens[2] || ''}`.trim();
+
+  // 1. Cấu trúc đề xuất / gợi ý & câu mệnh lệnh tự nhiên (không cần chủ ngữ)
   if (
+    firstOne === "don't" ||
+    firstOne === 'dont' ||
+    firstOne === 'please' ||
+    firstOne === 'let' ||
+    firstOne === "let's" ||
     firstTwo === 'how about' ||
     firstTwo === 'what about' ||
     firstTwo === 'why not' ||
+    firstTwo === 'not really' ||
+    firstTwo === 'doing nothing' ||
+    firstTwo === 'nothing much' ||
+    firstTwo === 'thank you' ||
+    firstTwo === 'thanks for' ||
+    firstTwo === 'see you' ||
     firstTwo === 'maybe on' ||
     firstTwo === 'maybe this' ||
     firstTwo === 'maybe next' ||
     firstTwo === 'sounds good' ||
     firstTwo === 'sounds great' ||
+    firstTwo === 'sounds lovely' ||
+    firstTwo === 'sounds awesome' ||
     firstThree === 'that sounds great' ||
     firstThree === 'that sounds good'
   ) {
     return true;
   }
 
+  // 2. Các cụm từ phản hồi / chào hỏi / cảm thán tự nhiên trong hội thoại
   const conversationalPhrases = [
     'nice to meet you',
     'glad to meet you',
     'good to see you',
-    'no problem at all',
+    'no problem',
     'not at all',
     'of course not',
     'same to you',
     'see you later',
     'see you tomorrow',
     'see you soon',
+    'see you on',
     'have a nice day',
     'have a great weekend',
-    'thank you so much',
+    'thank you',
     'thanks a lot',
     'good idea',
     'great idea',
     'fair enough',
+    'count me in',
+    'meeting at',
   ];
 
   return conversationalPhrases.some((ph) => sentLower.includes(ph));
@@ -1032,7 +1056,7 @@ function detectSentenceFragments(
     const hasMainVerb = hasSentenceMainVerb(sTokens);
     const isEllipsisValid = isValidConversationalEllipsis(sentLower, sTokens);
 
-    if (!hasMainVerb && !isEllipsisValid && sTokens.length >= 3) {
+    if (!hasMainVerb && !isEllipsisValid && sTokens.length >= 4) {
       const targetIdx = firstWord.endsWith('ing') ? firstTokenIdx : lastTokenIdx;
       const targetWord = spokenWords[targetIdx] || sTokens[0];
       fragmentErrors.push({
@@ -1127,6 +1151,9 @@ function scanComprehensiveGrammarErrors(
 
   const singularThirdPersons = ['he', 'she', 'it', 'everyone', 'everybody', 'someone', 'somebody', 'nobody', 'mother', 'father', 'friend', 'teacher', 'student', 'boss', 'manager', 'customer'];
   const adverbs = ['usually', 'always', 'often', 'never', 'sometimes', 'rarely', 'seldom', 'really', 'just', 'still', 'very', 'so', 'quite', 'extremely'];
+  const questionAuxiliaries = new Set([
+    'does', 'did', 'do', 'will', 'would', 'can', 'could', 'should', 'may', 'might', 'must'
+  ]);
   const commonBaseVerbs = [
     'get', 'go', 'do', 'have', 'play', 'like', 'want', 'come', 'eat', 'sleep', 'make', 'take',
     'drink', 'listen', 'see', 'watch', 'work', 'live', 'need', 'know', 'think', 'feel', 'try',
@@ -1152,6 +1179,7 @@ function scanComprehensiveGrammarErrors(
     const curr = spokenWords[i];
     const prev = i > 0 ? spokenWords[i - 1] : '';
     const prevTwo = i > 1 ? spokenWords[i - 2] : '';
+    const prevThree = i > 2 ? spokenWords[i - 3] : '';
     const next = i < spokenWords.length - 1 ? spokenWords[i + 1] : '';
 
     if (uncountablePluralsMap[curr]) {
@@ -1162,7 +1190,10 @@ function scanComprehensiveGrammarErrors(
       addError(i, curr, "doesn't", `Ngôi thứ 3 số ít ("${prev}") phải dùng trợ động từ "doesn't".`);
     }
 
-    if (commonBaseVerbs.includes(curr)) {
+    const hasPrecedingAuxiliary =
+      questionAuxiliaries.has(prevTwo) || questionAuxiliaries.has(prevThree);
+
+    if (commonBaseVerbs.includes(curr) && !hasPrecedingAuxiliary) {
       if (singularThirdPersons.includes(prev)) {
         const correctForm = getThirdPersonForm(curr);
         addError(i, curr, correctForm, `Lỗi chia động từ ngôi thứ 3 số ít: Sau "${prev}", động từ "${curr}" phải thêm -s/-es thành "${correctForm}".`);
@@ -1253,7 +1284,7 @@ async function callMultiProviderEvaluator(
               ]
             })
           },
-          9000
+          12000
         );
 
         if (res.ok) {
@@ -1299,7 +1330,7 @@ async function callMultiProviderEvaluator(
               }
             })
           },
-          10000
+          14000
         );
 
         if (gRes.ok) {
@@ -1865,8 +1896,10 @@ Return JSON ONLY:
         calculatedScore = Math.min(42, calculatedScore);
       } else if (diagnostics.isParroting) {
         calculatedScore = Math.min(40, calculatedScore);
-      } else if (wordCount < 8 || !hasMainVerbS4) {
+      } else if (wordCount < 10 || !hasMainVerbS4) {
         calculatedScore = Math.min(45, calculatedScore);
+      } else if (wordCount < 18) {
+        calculatedScore = Math.min(58, calculatedScore);
       }
 
       if (!dynamicFeedback) {
@@ -1967,7 +2000,6 @@ Return JSON ONLY:
             .filter(Boolean)
         : [];
 
-      // Đo tỷ lệ đọc khớp văn bản mẫu (khi ở chế độ [Đọc Mẫu]) để tránh đọc sai chữ vẫn được 99 điểm
       let readAloudMatchRatio = 1;
       if (!isFreeSpeechMode && targetCleanWords.length >= 6) {
         let matchedTargetCount = 0;
@@ -2002,7 +2034,7 @@ Return JSON ONLY:
       const hasNoErrors = errorWordsList.length === 0;
       const proportionalGrammarDeduction = Math.min(35, Math.round((errorWordsList.length / Math.max(12, wordCount)) * 145));
       const targetFullWords = diagnostics.wpmBenchmark.targetMinWords;
-      const targetMinWords = Math.max(14, Math.round(targetFullWords * 0.45));
+      const targetMinWords = Math.max(18, Math.round(targetFullWords * 0.55));
       const cefrCompleteness = Math.min(1.15, wordCount / targetFullWords);
 
       let baseGrammar: number;
@@ -2016,7 +2048,6 @@ Return JSON ONLY:
         baseGrammar = hasNoErrors ? 82 : Math.max(45, 76 - proportionalGrammarDeduction);
         baseFluency = Math.min(86, Math.max(45, 55 + Math.min(25, Math.floor(wordCount / 2))));
       } else if (!isFreeSpeechMode) {
-        // Thang chuẩn hóa cho bài [Đọc Mẫu] Trạm 2 dựa trên độ chuẩn xác văn bản & nhịp đọc
         const fidelityScore = Math.max(35, Math.min(97, Math.round(readAloudMatchRatio * 96)));
         baseContent = fidelityScore;
         baseVocab = Math.max(50, Math.min(96, fidelityScore));
@@ -2024,17 +2055,17 @@ Return JSON ONLY:
           ? Math.max(55, Math.min(97, fidelityScore))
           : Math.max(42, fidelityScore - proportionalGrammarDeduction);
         baseFluency = Math.max(50, Math.min(95, Math.round(68 + cefrCompleteness * 20)));
-      } else if (wordCount < 8 || !hasMainVerb) {
-        baseContent = Math.min(35, wordCount * 4);
-        baseVocab = Math.min(40, wordCount * 5);
-        baseFluency = Math.min(38, wordCount * 4);
+      } else if (wordCount < 10 || !hasMainVerb) {
+        baseContent = Math.min(35, wordCount * 3);
+        baseVocab = Math.min(40, wordCount * 4);
+        baseFluency = Math.min(38, wordCount * 3);
         baseGrammar = !hasMainVerb ? 48 : (hasNoErrors ? 64 : Math.max(30, 55 - proportionalGrammarDeduction));
       } else if (wordCount < targetMinWords) {
         const shortRatio = wordCount / targetMinWords;
-        baseContent = Math.round(56 + shortRatio * 22);
-        baseVocab = Math.min(80, Math.round(diagnostics.ttrScore * 0.65 + shortRatio * 18));
-        baseFluency = Math.round(58 + shortRatio * 22);
-        baseGrammar = hasNoErrors ? Math.round(72 + shortRatio * 14) : Math.max(42, 68 - proportionalGrammarDeduction);
+        baseContent = Math.round(50 + shortRatio * 18);
+        baseVocab = Math.min(72, Math.round(diagnostics.ttrScore * 0.58 + shortRatio * 16));
+        baseFluency = Math.round(52 + shortRatio * 18);
+        baseGrammar = hasNoErrors ? Math.round(65 + shortRatio * 12) : Math.max(42, 62 - proportionalGrammarDeduction);
       } else {
         const depthBonus = Math.min(13, Math.round(cefrCompleteness * 11));
         const connectorBonus = Math.min(5, diagnostics.academicConnectorCount * 2);
@@ -2052,7 +2083,7 @@ Return JSON ONLY:
       }
 
       if (diagnostics.wpm !== null) {
-        if (diagnostics.wpm >= diagnostics.wpmBenchmark.idealLow && diagnostics.wpm <= diagnostics.wpmBenchmark.idealHigh && wordCount >= 12) {
+        if (diagnostics.wpm >= diagnostics.wpmBenchmark.idealLow && diagnostics.wpm <= diagnostics.wpmBenchmark.idealHigh && wordCount >= 18) {
           baseFluency = Math.min(97, baseFluency + 4);
         } else if (diagnostics.isTooSlow) {
           baseFluency = Math.max(36, baseFluency - 14);
@@ -2075,11 +2106,11 @@ ${getCefrGrammarRubricInstruction(cefrLevel)}
 
 CRITICAL EVALUATION RULES (ANTI-INFLATION):
 1. Evaluate semantic relevance, naturalness, and clarity against the prompt.
-2. FULL DYNAMIC SCORING SPECTRUM (40–98) — DO NOT INFLATE AVERAGE ANSWERS:
+2. FULL DYNAMIC SCORING SPECTRUM (40–98) — DO NOT INFLATE AVERAGE OR SHORT ANSWERS:
    - Native / C1–C2 fluent response (effortless phrasing, zero grammar errors, rich vocabulary, natural rhythm): 90–98.
    - Strong B2 response (clear structure, good vocabulary, minor slips): 80–89.
-   - Solid B1 / A2 response (understandable, simple structures, limited connectors): 68–79.
-   - Weak / fragmented / error-heavy response: 40–65.
+   - Solid B1 / A2 response (complete ideas, simple structures, limited connectors): 68–79.
+   - Very brief / single-sentence / fragmented / error-heavy response: 40–62.
 3. Set "word" in "detected_errors" to the EXACT SINGLE offending word from the transcript (leave empty if none).
 
 Return JSON ONLY:
@@ -2142,7 +2173,7 @@ Return JSON ONLY:
             : Math.round(parsed.content_score * 0.65 + baseContent * 0.35);
         }
         if (typeof parsed.grammar_score === 'number') {
-          grammarScore = (errorWordsList.length === 0 && hasMainVerb && wordCount >= 10)
+          grammarScore = (errorWordsList.length === 0 && hasMainVerb && wordCount >= 15)
             ? Math.round(parsed.grammar_score * 0.65 + baseGrammar * 0.35)
             : Math.min(parsed.grammar_score, baseGrammar);
         }
@@ -2206,10 +2237,12 @@ Return JSON ONLY:
         calculatedScore = Math.min(42, calculatedScore);
       } else if (diagnostics.isParroting) {
         calculatedScore = Math.min(40, calculatedScore);
-      } else if (isFreeSpeechMode && (wordCount < 8 || !hasMainVerb)) {
+      } else if (isFreeSpeechMode && (wordCount < 10 || !hasMainVerb)) {
         calculatedScore = Math.min(45, calculatedScore);
-      } else if (isFreeSpeechMode && wordCount < 14) {
-        calculatedScore = Math.min(72, calculatedScore);
+      } else if (isFreeSpeechMode && wordCount < 18) {
+        calculatedScore = Math.min(58, calculatedScore);
+      } else if (isFreeSpeechMode && wordCount < 28) {
+        calculatedScore = Math.min(68, calculatedScore);
       }
 
       if (!dynamicFeedback) {
@@ -2222,6 +2255,8 @@ Return JSON ONLY:
           dynamicFeedback = `🏆 Xuất sắc! Phát âm, ngữ điệu và diễn đạt đạt chuẩn C1–C2 / Native (${wordCount} từ).`;
         } else if (calculatedScore >= 80) {
           dynamicFeedback = `🌟 Khá giỏi! Diễn đạt tự nhiên (${wordCount} từ), bám sát chủ đề và phát âm rõ ràng.`;
+        } else if (calculatedScore < 70 && wordCount < 28) {
+          dynamicFeedback = `⚠️ Bài nói còn hơi ngắn (${wordCount} từ). Hãy mở rộng thêm 2–3 câu đầy đủ ý và từ nối để đạt chuẩn qua trạm nhé!`;
         } else {
           dynamicFeedback = `👍 Đạt chuẩn cơ bản [${cefrLevel}] (${wordCount} từ). Hãy mở rộng thêm ý và từ nối để nâng hạng nhé!`;
         }
