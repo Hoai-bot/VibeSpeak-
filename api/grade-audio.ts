@@ -1,4 +1,4 @@
-// api/grade-audio.ts (VipeSpeak-academy - Balanced Precision Calibration v2 + Quota Gate)
+// api/grade-audio.ts (VipeSpeak-academy - Balanced Precision Calibration v3 + Quota Toggle + Telemetry)
 export const config = {
   runtime: 'edge',
 };
@@ -139,6 +139,76 @@ function finalizeCalibratedScore(rawScore: number): number {
 }
 
 // =========================================================================
+// 📊 MODULE GHI LOG TELEMETRY & CÔNG TẮC TẠM TẮT THU PHÍ KHI TEST
+// =========================================================================
+export interface GradingTelemetryPayload {
+  appSource?: 'ACADEMY' | 'ARENA';
+  studentCode?: string;
+  stationType?: string;
+  cefrLevel?: string;
+  providerUsed?: string;
+  audioSizeBytes?: number;
+  durationSec?: number;
+  wordCount?: number;
+  wpm?: number | null;
+  avgLogprob?: number;
+  score?: number;
+  isOffTopic?: boolean;
+  isParroting?: boolean;
+  errorCount?: number;
+  transcript?: string;
+  errorWords?: any[];
+  feedback?: string;
+  status?: 'OK' | 'EMPTY_STT' | 'STT_ERROR' | 'TOO_SHORT';
+  errorMessage?: string;
+}
+
+export function isBillingEnabled(): boolean {
+  return process.env.BILLING_ENABLED === 'true';
+}
+
+export async function logGradingTelemetry(payload: GradingTelemetryPayload): Promise<void> {
+  const supabaseUrl = process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL;
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !supabaseKey) return;
+
+  try {
+    await fetch(`${supabaseUrl}/rest/v1/grading_telemetry_logs`, {
+      method: 'POST',
+      headers: {
+        apikey: supabaseKey,
+        Authorization: `Bearer ${supabaseKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({
+        app_source: payload.appSource || 'ACADEMY',
+        student_code: payload.studentCode || null,
+        station_type: payload.stationType || null,
+        cefr_level: payload.cefrLevel || null,
+        provider_used: payload.providerUsed || null,
+        audio_size_bytes: payload.audioSizeBytes ?? null,
+        duration_sec: payload.durationSec ?? null,
+        word_count: payload.wordCount ?? null,
+        wpm: payload.wpm ?? null,
+        avg_logprob: payload.avgLogprob ?? null,
+        score: payload.score ?? null,
+        is_off_topic: Boolean(payload.isOffTopic),
+        is_parroting: Boolean(payload.isParroting),
+        error_count: payload.errorCount ?? 0,
+        transcript: payload.transcript || null,
+        error_words: payload.errorWords || [],
+        feedback: payload.feedback || null,
+        status: payload.status || 'OK',
+        error_message: payload.errorMessage || null,
+      }),
+    });
+  } catch {
+    // Tuyệt đối không làm gián đoạn kết quả chấm điểm của học viên nếu ghi log lỗi
+  }
+}
+
+// =========================================================================
 // 💳 BỘ KIỂM TRA HẠN MỨC FREE (3 LƯỢT/NGÀY) & MỞ KHÓA PRO/CLASS (SUPABASE)
 // =========================================================================
 const FREE_DAILY_LIMIT = 3;
@@ -154,11 +224,21 @@ interface QuotaCheckResult {
 }
 
 async function checkAndConsumeStudentQuota(studentCodeRaw: string): Promise<QuotaCheckResult> {
+  // Khi đang test (chưa bật BILLING_ENABLED=true trên Vercel) => sinh viên dùng thoải mái
+  if (!isBillingEnabled()) {
+    return {
+      allowed: true,
+      planType: 'FREE_BETA',
+      used: 0,
+      limit: null,
+      remaining: null,
+    };
+  }
+
   const studentCode = String(studentCodeRaw || '').trim().toUpperCase();
   const supabaseUrl = process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
 
-  // Nếu chưa truyền studentCode hoặc chưa cấu hình Service Role Key thì bỏ qua để không gián đoạn lớp học
   if (!studentCode || !supabaseUrl || !supabaseKey) {
     return {
       allowed: true,
@@ -170,7 +250,7 @@ async function checkAndConsumeStudentQuota(studentCodeRaw: string): Promise<Quot
   }
 
   try {
-    const todayStr = new Date().toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
+    const todayStr = new Date().toISOString().slice(0, 10);
     const headers = {
       apikey: supabaseKey,
       Authorization: `Bearer ${supabaseKey}`,
@@ -188,7 +268,6 @@ async function checkAndConsumeStudentQuota(studentCodeRaw: string): Promise<Quot
     const rows = await res.json();
     const record = Array.isArray(rows) ? rows[0] : null;
 
-    // 1. Nếu là gói Pro / Class License và còn hạn => chấm không giới hạn
     if (record && record.plan_type && record.plan_type !== 'FREE') {
       const expiresMs = record.expires_at ? new Date(record.expires_at).getTime() : 0;
       if (expiresMs > Date.now()) {
@@ -203,7 +282,6 @@ async function checkAndConsumeStudentQuota(studentCodeRaw: string): Promise<Quot
       }
     }
 
-    // 2. Gói Free (hoặc gói Pro đã hết hạn) => giới hạn 3 lượt/ngày
     let currentUsed = 0;
     if (record && record.last_reset_date === todayStr) {
       currentUsed = Number(record.daily_quota_used || 0);
@@ -1041,7 +1119,11 @@ function hasSentenceMainVerb(spokenWords: string[]): boolean {
     'is', 'am', 'are', 'was', 'were', 'have', 'has', 'had', 'do', 'does', 'did',
     'can', 'could', 'will', 'would', 'should', 'may', 'might', 'must',
     'went', 'came', 'saw', 'took', 'made', 'got', 'gave', 'found', 'told', 'met',
-    'bought', 'spent', 'ate', 'drank', 'wrote', 'spoke', 'chose', 'left', 'lost', 'forgot'
+    'bought', 'spent', 'ate', 'drank', 'wrote', 'spoke', 'chose', 'left', 'lost', 'forgot',
+    // ✅ Bổ sung đầy đủ động từ quá khứ bất quy tắc & có quy tắc hay gặp (fix "I ran in the park")
+    'ran', 'sat', 'stood', 'slept', 'swam', 'won', 'began', 'drove', 'flew', 'rode',
+    'felt', 'kept', 'heard', 'paid', 'said', 'sold', 'sent', 'knew', 'wore', 'understood',
+    'played', 'worked', 'stayed', 'watched', 'visited', 'helped', 'learned', 'cleaned'
   ]);
 
   const commonVerbs = new Set([
@@ -1329,6 +1411,48 @@ function scanComprehensiveGrammarErrors(
     }
   }
 
+  // ✅ Bắt lỗi sai thì Quá khứ đơn khi câu/đoạn đang kể chuyện quá khứ (fix "I get up" -> "got")
+  const hasPastContext =
+    /\b(yesterday|last\s+(weekend|week|month|year|night|saturday|sunday)|ago|on\s+(saturday|sunday|monday|tuesday|wednesday|thursday|friday))\b/i.test(lowerTranscript)
+    || spokenWords.some((w) => ['went', 'stayed', 'worked', 'played', 'watched', 'ran', 'ate', 'saw', 'did', 'got'].includes(w));
+
+  const presentToPastMap: Record<string, string> = {
+    get: 'got',
+    go: 'went',
+    watch: 'watched',
+    play: 'played',
+    stay: 'stayed',
+    eat: 'ate',
+    drink: 'drank',
+    see: 'saw',
+    buy: 'bought',
+    make: 'made',
+    take: 'took',
+    come: 'came',
+    meet: 'met',
+    wake: 'woke',
+    have: 'had',
+    do: 'did',
+  };
+
+  if (hasPastContext) {
+    for (let i = 0; i < spokenWords.length; i++) {
+      const curr = spokenWords[i];
+      const prev = i > 0 ? spokenWords[i - 1] : '';
+      const isSubject = ['i', 'we', 'they', 'he', 'she', 'you'].includes(prev);
+      const isInfinitiveContext = prev === 'to' || prev === 'can' || prev === 'will' || prev === 'could' || prev === 'should' || prev === 'would';
+      if (isSubject && !isInfinitiveContext && presentToPastMap[curr]) {
+        const pastForm = presentToPastMap[curr];
+        addError(
+          i,
+          curr,
+          pastForm,
+          `Lỗi chia thì Quá khứ đơn: Đoạn nói đang kể sự việc đã qua, động từ "${curr}" phải chia thành "${pastForm}".`
+        );
+      }
+    }
+  }
+
   return errors;
 }
 
@@ -1504,7 +1628,6 @@ export default async function handler(req: Request) {
     const cefrLevel = (formData.get('level') || 'B2').toUpperCase();
     const studentCode = String(formData.get('studentCode') || formData.get('student_code') || '').trim();
 
-    // 💳 KIỂM TRA HẠN MỨC FREE (3 LƯỢT/NGÀY) / PRO TRƯỚC KHI GỌI AI ĐỂ TIẾT KIỆM CHI PHÍ
     const quota = await checkAndConsumeStudentQuota(studentCode);
     if (!quota.allowed) {
       return new Response(
@@ -1538,6 +1661,15 @@ export default async function handler(req: Request) {
 
     const fileSize = typeof audioFile.size === 'number' ? audioFile.size : 0;
     if (fileSize > 0 && fileSize < 500) {
+      void logGradingTelemetry({
+        studentCode,
+        stationType,
+        cefrLevel,
+        audioSizeBytes: fileSize,
+        score: 0,
+        status: 'TOO_SHORT',
+        errorMessage: 'Audio file < 500 bytes',
+      });
       return new Response(
         JSON.stringify({
           score: 0,
@@ -1576,6 +1708,16 @@ export default async function handler(req: Request) {
     const { transcript, avgLogprob, providerUsed } = sttMeta;
 
     if (!transcript) {
+      void logGradingTelemetry({
+        studentCode,
+        stationType,
+        cefrLevel,
+        providerUsed,
+        audioSizeBytes: fileSize,
+        score: 0,
+        status: 'EMPTY_STT',
+        errorMessage: 'Không phát hiện giọng nói',
+      });
       return new Response(
         JSON.stringify({
           score: 0,
@@ -1755,6 +1897,23 @@ export default async function handler(req: Request) {
       }
 
       const s1Errors = mergePhonemeErrorsIntoList([], phonemeAudit);
+      void logGradingTelemetry({
+        studentCode,
+        stationType,
+        cefrLevel,
+        providerUsed,
+        audioSizeBytes: fileSize,
+        durationSec: sttMeta.durationSec,
+        wordCount: spokenWords.length,
+        avgLogprob: sttMeta.avgLogprob,
+        score: calculatedScore,
+        errorCount: s1Errors.length,
+        transcript,
+        errorWords: s1Errors,
+        feedback,
+        status: 'OK',
+      });
+
       return new Response(
         JSON.stringify({
           score: calculatedScore,
@@ -1839,6 +1998,23 @@ export default async function handler(req: Request) {
         ? Math.round(s3LexicalPron * 0.5 + phonemeAudit.phonemeAccuracyScore * 0.5)
         : s3LexicalPron;
       const s3Errors = mergePhonemeErrorsIntoList([], phonemeAudit);
+
+      void logGradingTelemetry({
+        studentCode,
+        stationType,
+        cefrLevel,
+        providerUsed,
+        audioSizeBytes: fileSize,
+        durationSec: sttMeta.durationSec,
+        wordCount: spokenWords.length,
+        avgLogprob: sttMeta.avgLogprob,
+        score: calculatedScore,
+        errorCount: s3Errors.length,
+        transcript,
+        errorWords: s3Errors,
+        feedback,
+        status: 'OK',
+      });
 
       return new Response(
         JSON.stringify({
@@ -2039,6 +2215,26 @@ Return JSON ONLY:
       if (phonemeAudit?.ipaFeedbackSummary && !isOffTopicFinal) {
         dynamicFeedback = `${dynamicFeedback} 🔬 Âm vị IPA: ${phonemeAudit.ipaFeedbackSummary}`;
       }
+
+      void logGradingTelemetry({
+        studentCode,
+        stationType,
+        cefrLevel,
+        providerUsed,
+        audioSizeBytes: fileSize,
+        durationSec: sttMeta.durationSec,
+        wordCount,
+        wpm: diagnostics.wpm,
+        avgLogprob: sttMeta.avgLogprob,
+        score: calculatedScore,
+        isOffTopic: isOffTopicFinal,
+        isParroting: diagnostics.isParroting,
+        errorCount: mergedDisplayErrors.length,
+        transcript,
+        errorWords: mergedDisplayErrors,
+        feedback: dynamicFeedback,
+        status: 'OK',
+      });
 
       return new Response(
         JSON.stringify({
@@ -2401,6 +2597,26 @@ Return JSON ONLY:
 
       const wordAnalysis = buildWordAnalysisArray(transcript, mergedDisplayErrors);
 
+      void logGradingTelemetry({
+        studentCode,
+        stationType,
+        cefrLevel,
+        providerUsed,
+        audioSizeBytes: fileSize,
+        durationSec: sttMeta.durationSec,
+        wordCount,
+        wpm: diagnostics.wpm,
+        avgLogprob: sttMeta.avgLogprob,
+        score: calculatedScore,
+        isOffTopic: isCompletelyOffTopic,
+        isParroting: diagnostics.isParroting,
+        errorCount: mergedDisplayErrors.length,
+        transcript,
+        errorWords: mergedDisplayErrors,
+        feedback: dynamicFeedback,
+        status: 'OK',
+      });
+
       return new Response(
         JSON.stringify({
           score: calculatedScore,
@@ -2442,86 +2658,13 @@ Return JSON ONLY:
       );
     }
   } catch (err: any) {
+    void logGradingTelemetry({
+      status: 'STT_ERROR',
+      errorMessage: err?.message || 'Unknown error',
+    });
     return new Response(
       JSON.stringify({ error: err.message || 'Lỗi xử lý chấm điểm Serverless' }),
       { status: 500, headers: { 'Content-Type': 'application/json' } }
     );
-  }
-}// =========================================================================
-// 📊 MODULE GHI LOG TELEMETRY & TẠM TẮT THU PHÍ KHI TEST (DÁN VÀO CUỐI FILE)
-// =========================================================================
-export interface GradingTelemetryPayload {
-  appSource?: 'ACADEMY' | 'ARENA';
-  studentCode?: string;
-  stationType?: string;
-  cefrLevel?: string;
-  providerUsed?: string;
-  audioSizeBytes?: number;
-  durationSec?: number;
-  wordCount?: number;
-  wpm?: number | null;
-  avgLogprob?: number;
-  score?: number;
-  isOffTopic?: boolean;
-  isParroting?: boolean;
-  errorCount?: number;
-  transcript?: string;
-  errorWords?: any[];
-  feedback?: string;
-  status?: 'OK' | 'EMPTY_STT' | 'STT_ERROR' | 'TOO_SHORT';
-  errorMessage?: string;
-}
-
-/**
- * Kiểm tra xem hệ thống có đang bật thu phí hay không.
- * - Khi test: không đặt BILLING_ENABLED (hoặc để 'false') => sinh viên dùng thoải mái.
- * - Khi thu phí: thêm BILLING_ENABLED=true trên Vercel Environment Variables rồi Redeploy.
- */
-export function isBillingEnabled(): boolean {
-  return process.env.BILLING_ENABLED === 'true';
-}
-
-/**
- * Ghi log chất lượng nhận diện giọng nói (STT) & chấm điểm vào bảng grading_telemetry_logs.
- * Thiết kế fire-and-forget: nếu lỗi mạng tuyệt đối không làm gián đoạn việc trả điểm.
- */
-export async function logGradingTelemetry(payload: GradingTelemetryPayload): Promise<void> {
-  const supabaseUrl = process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL;
-  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !supabaseKey) return;
-
-  try {
-    await fetch(`${supabaseUrl}/rest/v1/grading_telemetry_logs`, {
-      method: 'POST',
-      headers: {
-        apikey: supabaseKey,
-        Authorization: `Bearer ${supabaseKey}`,
-        'Content-Type': 'application/json',
-        Prefer: 'return=minimal',
-      },
-      body: JSON.stringify({
-        app_source: payload.appSource || 'ACADEMY',
-        student_code: payload.studentCode || null,
-        station_type: payload.stationType || null,
-        cefr_level: payload.cefrLevel || null,
-        provider_used: payload.providerUsed || null,
-        audio_size_bytes: payload.audioSizeBytes ?? null,
-        duration_sec: payload.durationSec ?? null,
-        word_count: payload.wordCount ?? null,
-        wpm: payload.wpm ?? null,
-        avg_logprob: payload.avgLogprob ?? null,
-        score: payload.score ?? null,
-        is_off_topic: Boolean(payload.isOffTopic),
-        is_parroting: Boolean(payload.isParroting),
-        error_count: payload.errorCount ?? 0,
-        transcript: payload.transcript || null,
-        error_words: payload.errorWords || [],
-        feedback: payload.feedback || null,
-        status: payload.status || 'OK',
-        error_message: payload.errorMessage || null,
-      }),
-    });
-  } catch {
-    // Bỏ qua lỗi ghi log để không ảnh hưởng trải nghiệm học viên
   }
 }
