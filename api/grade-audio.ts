@@ -2447,4 +2447,81 @@ Return JSON ONLY:
       { status: 500, headers: { 'Content-Type': 'application/json' } }
     );
   }
+}// =========================================================================
+// 📊 MODULE GHI LOG TELEMETRY & TẠM TẮT THU PHÍ KHI TEST (DÁN VÀO CUỐI FILE)
+// =========================================================================
+export interface GradingTelemetryPayload {
+  appSource?: 'ACADEMY' | 'ARENA';
+  studentCode?: string;
+  stationType?: string;
+  cefrLevel?: string;
+  providerUsed?: string;
+  audioSizeBytes?: number;
+  durationSec?: number;
+  wordCount?: number;
+  wpm?: number | null;
+  avgLogprob?: number;
+  score?: number;
+  isOffTopic?: boolean;
+  isParroting?: boolean;
+  errorCount?: number;
+  transcript?: string;
+  errorWords?: any[];
+  feedback?: string;
+  status?: 'OK' | 'EMPTY_STT' | 'STT_ERROR' | 'TOO_SHORT';
+  errorMessage?: string;
+}
+
+/**
+ * Kiểm tra xem hệ thống có đang bật thu phí hay không.
+ * - Khi test: không đặt BILLING_ENABLED (hoặc để 'false') => sinh viên dùng thoải mái.
+ * - Khi thu phí: thêm BILLING_ENABLED=true trên Vercel Environment Variables rồi Redeploy.
+ */
+export function isBillingEnabled(): boolean {
+  return process.env.BILLING_ENABLED === 'true';
+}
+
+/**
+ * Ghi log chất lượng nhận diện giọng nói (STT) & chấm điểm vào bảng grading_telemetry_logs.
+ * Thiết kế fire-and-forget: nếu lỗi mạng tuyệt đối không làm gián đoạn việc trả điểm.
+ */
+export async function logGradingTelemetry(payload: GradingTelemetryPayload): Promise<void> {
+  const supabaseUrl = process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL;
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  if (!supabaseUrl || !supabaseKey) return;
+
+  try {
+    await fetch(`${supabaseUrl}/rest/v1/grading_telemetry_logs`, {
+      method: 'POST',
+      headers: {
+        apikey: supabaseKey,
+        Authorization: `Bearer ${supabaseKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({
+        app_source: payload.appSource || 'ACADEMY',
+        student_code: payload.studentCode || null,
+        station_type: payload.stationType || null,
+        cefr_level: payload.cefrLevel || null,
+        provider_used: payload.providerUsed || null,
+        audio_size_bytes: payload.audioSizeBytes ?? null,
+        duration_sec: payload.durationSec ?? null,
+        word_count: payload.wordCount ?? null,
+        wpm: payload.wpm ?? null,
+        avg_logprob: payload.avgLogprob ?? null,
+        score: payload.score ?? null,
+        is_off_topic: Boolean(payload.isOffTopic),
+        is_parroting: Boolean(payload.isParroting),
+        error_count: payload.errorCount ?? 0,
+        transcript: payload.transcript || null,
+        error_words: payload.errorWords || [],
+        feedback: payload.feedback || null,
+        status: payload.status || 'OK',
+        error_message: payload.errorMessage || null,
+      }),
+    });
+  } catch {
+    // Bỏ qua lỗi ghi log để không ảnh hưởng trải nghiệm học viên
+  }
 }
