@@ -1,4 +1,4 @@
-// api/grade-audio.ts (VipeSpeak-academy - Balanced Precision Calibration v2)
+// api/grade-audio.ts (VipeSpeak-academy - Balanced Precision Calibration v2 + Quota Gate)
 export const config = {
   runtime: 'edge',
 };
@@ -136,6 +136,116 @@ export function detectPhoneticTrap(
 // =========================================================================
 function finalizeCalibratedScore(rawScore: number): number {
   return Math.max(15, Math.min(100, Math.round(rawScore)));
+}
+
+// =========================================================================
+// 💳 BỘ KIỂM TRA HẠN MỨC FREE (3 LƯỢT/NGÀY) & MỞ KHÓA PRO/CLASS (SUPABASE)
+// =========================================================================
+const FREE_DAILY_LIMIT = 3;
+
+interface QuotaCheckResult {
+  allowed: boolean;
+  planType: string;
+  used: number;
+  limit: number | null;
+  remaining: number | null;
+  expiresAt?: string | null;
+  message?: string;
+}
+
+async function checkAndConsumeStudentQuota(studentCodeRaw: string): Promise<QuotaCheckResult> {
+  const studentCode = String(studentCodeRaw || '').trim().toUpperCase();
+  const supabaseUrl = process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL;
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+
+  // Nếu chưa truyền studentCode hoặc chưa cấu hình Service Role Key thì bỏ qua để không gián đoạn lớp học
+  if (!studentCode || !supabaseUrl || !supabaseKey) {
+    return {
+      allowed: true,
+      planType: 'FREE',
+      used: 0,
+      limit: null,
+      remaining: null,
+    };
+  }
+
+  try {
+    const todayStr = new Date().toISOString().slice(0, 10); // YYYY-MM-DD (UTC)
+    const headers = {
+      apikey: supabaseKey,
+      Authorization: `Bearer ${supabaseKey}`,
+      'Content-Type': 'application/json',
+    };
+
+    const res = await fetch(
+      `${supabaseUrl}/rest/v1/student_plans?student_code=eq.${encodeURIComponent(studentCode)}&select=*`,
+      { headers }
+    );
+    if (!res.ok) {
+      return { allowed: true, planType: 'FREE', used: 0, limit: null, remaining: null };
+    }
+
+    const rows = await res.json();
+    const record = Array.isArray(rows) ? rows[0] : null;
+
+    // 1. Nếu là gói Pro / Class License và còn hạn => chấm không giới hạn
+    if (record && record.plan_type && record.plan_type !== 'FREE') {
+      const expiresMs = record.expires_at ? new Date(record.expires_at).getTime() : 0;
+      if (expiresMs > Date.now()) {
+        return {
+          allowed: true,
+          planType: record.plan_type,
+          used: record.daily_quota_used || 0,
+          limit: null,
+          remaining: null,
+          expiresAt: record.expires_at,
+        };
+      }
+    }
+
+    // 2. Gói Free (hoặc gói Pro đã hết hạn) => giới hạn 3 lượt/ngày
+    let currentUsed = 0;
+    if (record && record.last_reset_date === todayStr) {
+      currentUsed = Number(record.daily_quota_used || 0);
+    }
+
+    if (currentUsed >= FREE_DAILY_LIMIT) {
+      return {
+        allowed: false,
+        planType: 'FREE',
+        used: currentUsed,
+        limit: FREE_DAILY_LIMIT,
+        remaining: 0,
+        message: `Bạn đã dùng hết ${FREE_DAILY_LIMIT}/${FREE_DAILY_LIMIT} lượt chấm AI miễn phí hôm nay. Hãy nâng cấp gói Pro (49.000đ/tháng) để luyện tập không giới hạn!`,
+      };
+    }
+
+    const newUsed = currentUsed + 1;
+    await fetch(`${supabaseUrl}/rest/v1/student_plans`, {
+      method: 'POST',
+      headers: {
+        ...headers,
+        Prefer: 'resolution=merge-duplicates',
+      },
+      body: JSON.stringify({
+        student_code: studentCode,
+        plan_type: 'FREE',
+        daily_quota_used: newUsed,
+        last_reset_date: todayStr,
+        updated_at: new Date().toISOString(),
+      }),
+    });
+
+    return {
+      allowed: true,
+      planType: 'FREE',
+      used: newUsed,
+      limit: FREE_DAILY_LIMIT,
+      remaining: Math.max(0, FREE_DAILY_LIMIT - newUsed),
+    };
+  } catch {
+    return { allowed: true, planType: 'FREE', used: 0, limit: null, remaining: null };
+  }
 }
 
 // =========================================================================
@@ -973,7 +1083,6 @@ function isValidConversationalEllipsis(sentLower: string, sTokens: string[]): bo
   const firstTwo = `${cleanTokens[0] || ''} ${cleanTokens[1] || ''}`.trim();
   const firstThree = `${cleanTokens[0] || ''} ${cleanTokens[1] || ''} ${cleanTokens[2] || ''}`.trim();
 
-  // 1. Cấu trúc đề xuất / gợi ý & câu mệnh lệnh tự nhiên (không cần chủ ngữ)
   if (
     firstOne === "don't" ||
     firstOne === 'dont' ||
@@ -1002,7 +1111,6 @@ function isValidConversationalEllipsis(sentLower: string, sTokens: string[]): bo
     return true;
   }
 
-  // 2. Các cụm từ phản hồi / chào hỏi / cảm thán tự nhiên trong hội thoại
   const conversationalPhrases = [
     'nice to meet you',
     'glad to meet you',
@@ -1394,6 +1502,21 @@ export default async function handler(req: Request) {
     const targetPrompt = formData.get('prompt') || formData.get('targetSentence') || '';
     const stationType = (formData.get('stationType') || 'STATION_1').toUpperCase();
     const cefrLevel = (formData.get('level') || 'B2').toUpperCase();
+    const studentCode = String(formData.get('studentCode') || formData.get('student_code') || '').trim();
+
+    // 💳 KIỂM TRA HẠN MỨC FREE (3 LƯỢT/NGÀY) / PRO TRƯỚC KHI GỌI AI ĐỂ TIẾT KIỆM CHI PHÍ
+    const quota = await checkAndConsumeStudentQuota(studentCode);
+    if (!quota.allowed) {
+      return new Response(
+        JSON.stringify({
+          error: 'QUOTA_EXCEEDED',
+          upgradeRequired: true,
+          message: quota.message,
+          quota,
+        }),
+        { status: 402, headers: { 'Content-Type': 'application/json' } }
+      );
+    }
 
     let studentPitchData: number[] = [];
     let referencePitchData: number[] = [];
@@ -1426,6 +1549,7 @@ export default async function handler(req: Request) {
           phonemeAnalysis: null,
           antiCheatAudit: null,
           criteria: null,
+          quota,
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
@@ -1463,7 +1587,8 @@ export default async function handler(req: Request) {
           phonemeAnalysis: null,
           antiCheatAudit: null,
           criteria: null,
-          provider: providerUsed
+          provider: providerUsed,
+          quota,
         }),
         { status: 200, headers: { 'Content-Type': 'application/json' } }
       );
@@ -1646,6 +1771,7 @@ export default async function handler(req: Request) {
             scriptedReadingReason: '',
           },
           provider: providerUsed,
+          quota,
           criteria: {
             pronunciation: calculatedScore,
             intonation: Math.min(97, Math.max(65, calculatedScore - 2)),
@@ -1730,6 +1856,7 @@ export default async function handler(req: Request) {
             scriptedReadingReason: '',
           },
           provider: providerUsed,
+          quota,
           criteria: {
             pronunciation: s3FinalPron,
             intonation: prosodyBoost,
@@ -1770,6 +1897,7 @@ export default async function handler(req: Request) {
             phonemeAnalysis: null,
             antiCheatAudit: null,
             provider: providerUsed,
+            quota,
             criteria: { pronunciation: 30, intonation: 30, vocabulary: 30, grammar: 30, fluency: 30, content: 20 }
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -1936,6 +2064,7 @@ Return JSON ONLY:
           wordAnalysis: buildWordAnalysisArray(transcript, mergedDisplayErrors),
           phonemeAnalysis: phonemeAudit,
           provider: providerUsed,
+          quota,
           criteria: {
             pronunciation: finalPronunciation,
             intonation: intonationScore,
@@ -1976,6 +2105,7 @@ Return JSON ONLY:
             phonemeAnalysis: null,
             antiCheatAudit: null,
             provider: providerUsed,
+            quota,
             criteria: { pronunciation: 30, intonation: 30, vocabulary: 30, grammar: 30, fluency: 30, content: 20 }
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
@@ -1986,7 +2116,6 @@ Return JSON ONLY:
       const lowerPrompt = targetPrompt.toLowerCase();
       const isFreeSpeechMode = lowerPrompt.includes('mode: free_speech');
 
-      // Miễn trừ lỗi nhại đề khi học viên đang thực hành chế độ [Đọc Mẫu]
       if (!isFreeSpeechMode) {
         diagnostics.isParroting = false;
       }
@@ -2292,6 +2421,7 @@ Return JSON ONLY:
           phonemeAnalysis: phonemeAudit,
           advancedStructures: advancedStructuresUsed,
           provider: providerUsed,
+          quota,
           criteria: {
             pronunciation: cappedPronunciation,
             intonation: intonationScore,
