@@ -1661,7 +1661,7 @@ export default async function handler(req: Request) {
 
     const fileSize = typeof audioFile.size === 'number' ? audioFile.size : 0;
     if (fileSize > 0 && fileSize < 500) {
-      void logGradingTelemetry({
+      await logGradingTelemetryV2({
         studentCode,
         stationType,
         cefrLevel,
@@ -2666,5 +2666,61 @@ Return JSON ONLY:
       JSON.stringify({ error: err.message || 'Lỗi xử lý chấm điểm Serverless' }),
       { status: 500, headers: { 'Content-Type': 'application/json' } }
     );
+  }
+}// =========================================================================
+// 📊 MÃ PHỤ GHI LOG TELEMETRY V2 (CHẠY ĐÚNG TRÊN VERCEL EDGE RUNTIME)
+// Hướng dẫn:
+//   1. Dán toàn bộ đoạn này vào cuối file api/grade-audio.ts
+//   2. Nhấn Ctrl + H:
+//      - Find:    void logGradingTelemetry(
+//      - Replace: await logGradingTelemetryV2(
+// =========================================================================
+export async function logGradingTelemetryV2(payload: GradingTelemetryPayload): Promise<void> {
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim();
+  const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+
+  if (!supabaseUrl || !supabaseKey) {
+    console.error('[TelemetryV2] Thiếu SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY');
+    return;
+  }
+
+  try {
+    const res = await fetch(`${supabaseUrl}/rest/v1/grading_telemetry_logs`, {
+      method: 'POST',
+      headers: {
+        apikey: supabaseKey,
+        Authorization: `Bearer ${supabaseKey}`,
+        'Content-Type': 'application/json',
+        Prefer: 'return=minimal',
+      },
+      body: JSON.stringify({
+        app_source: payload.appSource || 'ACADEMY',
+        student_code: payload.studentCode || null,
+        station_type: payload.stationType || null,
+        cefr_level: payload.cefrLevel || null,
+        provider_used: payload.providerUsed || null,
+        audio_size_bytes: payload.audioSizeBytes ?? null,
+        duration_sec: payload.durationSec ?? null,
+        word_count: payload.wordCount ?? null,
+        wpm: payload.wpm ?? null,
+        avg_logprob: payload.avgLogprob ?? null,
+        score: payload.score ?? null,
+        is_off_topic: Boolean(payload.isOffTopic),
+        is_parroting: Boolean(payload.isParroting),
+        error_count: payload.errorCount ?? 0,
+        transcript: payload.transcript || null,
+        error_words: payload.errorWords || [],
+        feedback: payload.feedback || null,
+        status: payload.status || 'OK',
+        error_message: payload.errorMessage || null,
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error(`[TelemetryV2] Supabase HTTP ${res.status}:`, errText);
+    }
+  } catch (err: any) {
+    console.error('[TelemetryV2] Fetch error:', err?.message || err);
   }
 }
