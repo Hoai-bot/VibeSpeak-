@@ -2723,4 +2723,94 @@ export async function logGradingTelemetryV2(payload: GradingTelemetryPayload): P
   } catch (err: any) {
     console.error('[TelemetryV2] Fetch error:', err?.message || err);
   }
+}// =========================================================================
+// 🎯 MÃ PHỤ: ĐỒNG BỘ TRỪ ĐIỂM TRỰC TIẾP VÀO 6 TIÊU CHÍ (KHÔNG CẮT TRẦN TỔNG)
+// Cách dùng: Dán đoạn này vào cuối file api/grade-audio.ts
+// =========================================================================
+export interface SyncedCriteriaInput {
+  pronunciation: number;
+  intonation: number;
+  fluency: number;
+  vocab: number;
+  grammar: number;
+  content: number;
+  wordCount: number;
+  targetMinWords: number;
+  hasMainVerb: boolean;
+  isFreeSpeechMode: boolean;
+  isOffTopic: boolean;
+  isParroting: boolean;
+}
+
+export interface SyncedCriteriaOutput {
+  score: number;
+  criteria: {
+    pronunciation: number;
+    intonation: number;
+    vocabulary: number;
+    grammar: number;
+    fluency: number;
+    content: number;
+  };
+  penaltyNoteVi: string;
+}
+
+export function applySyncedCriteriaAndScore(input: SyncedCriteriaInput): SyncedCriteriaOutput {
+  let finalContent = input.content;
+  let finalFluency = input.fluency;
+  let finalVocab = input.vocab;
+  let penaltyNoteVi = '';
+
+  if (input.isOffTopic) {
+    finalContent = Math.min(25, finalContent);
+    finalVocab = Math.min(35, finalVocab);
+    penaltyNoteVi = '⚠️ Bài nói lệch chủ đề nên điểm Nội dung & Từ vựng đã được trừ tương ứng.';
+  } else if (input.isParroting) {
+    finalContent = Math.min(30, finalContent);
+    finalVocab = Math.min(35, finalVocab);
+    penaltyNoteVi = '⚠️ Bạn mới chỉ lặp lại đề bài nên điểm Nội dung & Từ vựng đã bị trừ.';
+  } else if (input.isFreeSpeechMode) {
+    if (input.wordCount < 8 || !input.hasMainVerb) {
+      finalContent = Math.min(40, finalContent);
+      finalFluency = Math.min(42, finalFluency);
+      penaltyNoteVi = `⚠️ Câu quá ngắn (${input.wordCount} từ) hoặc thiếu động từ chính nên Nội dung & Trôi chảy bị trừ.`;
+    } else if (input.wordCount < 15) {
+      finalContent = Math.min(55, finalContent);
+      finalFluency = Math.min(58, finalFluency);
+      penaltyNoteVi = `⚠️ Bài nói còn rất ngắn (${input.wordCount} từ). Hãy mở rộng thêm 2–3 câu để nâng điểm Nội dung & Trôi chảy.`;
+    } else if (input.wordCount < 20) {
+      finalContent = Math.min(68, finalContent);
+      finalFluency = Math.min(70, finalFluency);
+      penaltyNoteVi = `⚠️ Bài nói hơi ngắn (${input.wordCount} từ). Cần thêm chi tiết và từ nối để đạt điểm tối đa.`;
+    } else if (input.wordCount < input.targetMinWords) {
+      // Ví dụ A2 nói 22 từ (gần đạt mốc) -> trừ nhẹ trực tiếp vào Content & Fluency cho hợp lý
+      const shortPenalty = Math.round(((input.targetMinWords - input.wordCount) / input.targetMinWords) * 20);
+      finalContent = Math.max(55, finalContent - shortPenalty);
+      finalFluency = Math.max(60, finalFluency - Math.round(shortPenalty * 0.6));
+      penaltyNoteVi = `Bài nói hơi ngắn (${input.wordCount}/${input.targetMinWords} từ khuyến nghị) nên đã trừ nhẹ điểm Nội dung & Trôi chảy.`;
+    }
+  }
+
+  // Điểm tổng LUÔN tính thuần túy từ 6 tiêu chí hiển thị (khớp 100%)
+  const score = finalizeCalibratedScore(
+    input.pronunciation * 0.24 +
+    input.intonation * 0.18 +
+    finalFluency * 0.16 +
+    finalVocab * 0.14 +
+    input.grammar * 0.14 +
+    finalContent * 0.14
+  );
+
+  return {
+    score,
+    criteria: {
+      pronunciation: input.pronunciation,
+      intonation: input.intonation,
+      vocabulary: finalVocab,
+      grammar: input.grammar,
+      fluency: finalFluency,
+      content: finalContent,
+    },
+    penaltyNoteVi,
+  };
 }
