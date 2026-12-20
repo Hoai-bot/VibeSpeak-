@@ -1,4 +1,4 @@
-// api/grade-audio.ts (VipeSpeak-academy - Balanced Precision Calibration v3 + Quota Toggle + Telemetry)
+// api/grade-audio.ts (VipeSpeak-academy - Balanced Precision Calibration v3.1 + TelemetryV2 + Synced Criteria)
 export const config = {
   runtime: 'edge',
 };
@@ -138,8 +138,95 @@ function finalizeCalibratedScore(rawScore: number): number {
   return Math.max(15, Math.min(100, Math.round(rawScore)));
 }
 
+export interface SyncedCriteriaInput {
+  pronunciation: number;
+  intonation: number;
+  fluency: number;
+  vocab: number;
+  grammar: number;
+  content: number;
+  wordCount: number;
+  targetMinWords: number;
+  hasMainVerb: boolean;
+  isFreeSpeechMode: boolean;
+  isOffTopic: boolean;
+  isParroting: boolean;
+}
+
+export interface SyncedCriteriaOutput {
+  score: number;
+  criteria: {
+    pronunciation: number;
+    intonation: number;
+    vocabulary: number;
+    grammar: number;
+    fluency: number;
+    content: number;
+  };
+  penaltyNoteVi: string;
+}
+
+export function applySyncedCriteriaAndScore(input: SyncedCriteriaInput): SyncedCriteriaOutput {
+  let finalContent = input.content;
+  let finalFluency = input.fluency;
+  let finalVocab = input.vocab;
+  let penaltyNoteVi = '';
+
+  if (input.isOffTopic) {
+    finalContent = Math.min(25, finalContent);
+    finalVocab = Math.min(35, finalVocab);
+    penaltyNoteVi = '⚠️ Bài nói lệch chủ đề nên điểm Nội dung & Từ vựng đã được trừ tương ứng.';
+  } else if (input.isParroting) {
+    finalContent = Math.min(30, finalContent);
+    finalVocab = Math.min(35, finalVocab);
+    penaltyNoteVi = '⚠️ Bạn mới chỉ lặp lại đề bài nên điểm Nội dung & Từ vựng đã bị trừ.';
+  } else if (input.isFreeSpeechMode) {
+    if (input.wordCount < 8 || !input.hasMainVerb) {
+      finalContent = Math.min(40, finalContent);
+      finalFluency = Math.min(42, finalFluency);
+      penaltyNoteVi = `⚠️ Câu quá ngắn (${input.wordCount} từ) hoặc thiếu động từ chính nên Nội dung & Trôi chảy bị trừ.`;
+    } else if (input.wordCount < 15) {
+      finalContent = Math.min(55, finalContent);
+      finalFluency = Math.min(58, finalFluency);
+      penaltyNoteVi = `⚠️ Bài nói còn rất ngắn (${input.wordCount} từ). Hãy mở rộng thêm 2–3 câu để nâng điểm Nội dung & Trôi chảy.`;
+    } else if (input.wordCount < 20) {
+      finalContent = Math.min(68, finalContent);
+      finalFluency = Math.min(70, finalFluency);
+      penaltyNoteVi = `⚠️ Bài nói hơi ngắn (${input.wordCount} từ). Cần thêm chi tiết và từ nối để đạt điểm tối đa.`;
+    } else if (input.wordCount < input.targetMinWords) {
+      const shortPenalty = Math.round(((input.targetMinWords - input.wordCount) / input.targetMinWords) * 20);
+      finalContent = Math.max(55, finalContent - shortPenalty);
+      finalFluency = Math.max(60, finalFluency - Math.round(shortPenalty * 0.6));
+      penaltyNoteVi = `Bài nói hơi ngắn (${input.wordCount}/${input.targetMinWords} từ khuyến nghị) nên đã trừ nhẹ điểm Nội dung & Trôi chảy.`;
+    }
+  }
+
+  // Điểm tổng LUÔN tính thuần túy từ 6 tiêu chí hiển thị (khớp 100%)
+  const score = finalizeCalibratedScore(
+    input.pronunciation * 0.24 +
+    input.intonation * 0.18 +
+    finalFluency * 0.16 +
+    finalVocab * 0.14 +
+    input.grammar * 0.14 +
+    finalContent * 0.14
+  );
+
+  return {
+    score,
+    criteria: {
+      pronunciation: input.pronunciation,
+      intonation: input.intonation,
+      vocabulary: finalVocab,
+      grammar: input.grammar,
+      fluency: finalFluency,
+      content: finalContent,
+    },
+    penaltyNoteVi,
+  };
+}
+
 // =========================================================================
-// 📊 MODULE GHI LOG TELEMETRY & CÔNG TẮC TẠM TẮT THU PHÍ KHI TEST
+// 📊 MODULE GHI LOG TELEMETRY V2 (CHẠY CHUẨN TRÊN VERCEL EDGE RUNTIME)
 // =========================================================================
 export interface GradingTelemetryPayload {
   appSource?: 'ACADEMY' | 'ARENA';
@@ -167,13 +254,17 @@ export function isBillingEnabled(): boolean {
   return process.env.BILLING_ENABLED === 'true';
 }
 
-export async function logGradingTelemetry(payload: GradingTelemetryPayload): Promise<void> {
-  const supabaseUrl = process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL;
-  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!supabaseUrl || !supabaseKey) return;
+export async function logGradingTelemetryV2(payload: GradingTelemetryPayload): Promise<void> {
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim();
+  const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+
+  if (!supabaseUrl || !supabaseKey) {
+    console.error('[TelemetryV2] Thiếu SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY');
+    return;
+  }
 
   try {
-    await fetch(`${supabaseUrl}/rest/v1/grading_telemetry_logs`, {
+    const res = await fetch(`${supabaseUrl}/rest/v1/grading_telemetry_logs`, {
       method: 'POST',
       headers: {
         apikey: supabaseKey,
@@ -203,8 +294,13 @@ export async function logGradingTelemetry(payload: GradingTelemetryPayload): Pro
         error_message: payload.errorMessage || null,
       }),
     });
-  } catch {
-    // Tuyệt đối không làm gián đoạn kết quả chấm điểm của học viên nếu ghi log lỗi
+
+    if (!res.ok) {
+      const errText = await res.text();
+      console.error(`[TelemetryV2] Supabase HTTP ${res.status}:`, errText);
+    }
+  } catch (err: any) {
+    console.error('[TelemetryV2] Fetch error:', err?.message || err);
   }
 }
 
@@ -224,7 +320,6 @@ interface QuotaCheckResult {
 }
 
 async function checkAndConsumeStudentQuota(studentCodeRaw: string): Promise<QuotaCheckResult> {
-  // Khi đang test (chưa bật BILLING_ENABLED=true trên Vercel) => sinh viên dùng thoải mái
   if (!isBillingEnabled()) {
     return {
       allowed: true,
@@ -1120,7 +1215,6 @@ function hasSentenceMainVerb(spokenWords: string[]): boolean {
     'can', 'could', 'will', 'would', 'should', 'may', 'might', 'must',
     'went', 'came', 'saw', 'took', 'made', 'got', 'gave', 'found', 'told', 'met',
     'bought', 'spent', 'ate', 'drank', 'wrote', 'spoke', 'chose', 'left', 'lost', 'forgot',
-    // ✅ Bổ sung đầy đủ động từ quá khứ bất quy tắc & có quy tắc hay gặp (fix "I ran in the park")
     'ran', 'sat', 'stood', 'slept', 'swam', 'won', 'began', 'drove', 'flew', 'rode',
     'felt', 'kept', 'heard', 'paid', 'said', 'sold', 'sent', 'knew', 'wore', 'understood',
     'played', 'worked', 'stayed', 'watched', 'visited', 'helped', 'learned', 'cleaned'
@@ -1411,7 +1505,6 @@ function scanComprehensiveGrammarErrors(
     }
   }
 
-  // ✅ Bắt lỗi sai thì Quá khứ đơn khi câu/đoạn đang kể chuyện quá khứ (fix "I get up" -> "got")
   const hasPastContext =
     /\b(yesterday|last\s+(weekend|week|month|year|night|saturday|sunday)|ago|on\s+(saturday|sunday|monday|tuesday|wednesday|thursday|friday))\b/i.test(lowerTranscript)
     || spokenWords.some((w) => ['went', 'stayed', 'worked', 'played', 'watched', 'ran', 'ate', 'saw', 'did', 'got'].includes(w));
@@ -1708,7 +1801,7 @@ export default async function handler(req: Request) {
     const { transcript, avgLogprob, providerUsed } = sttMeta;
 
     if (!transcript) {
-      void logGradingTelemetry({
+      await logGradingTelemetryV2({
         studentCode,
         stationType,
         cefrLevel,
@@ -1897,7 +1990,7 @@ export default async function handler(req: Request) {
       }
 
       const s1Errors = mergePhonemeErrorsIntoList([], phonemeAudit);
-      void logGradingTelemetry({
+      await logGradingTelemetryV2({
         studentCode,
         stationType,
         cefrLevel,
@@ -1999,7 +2092,7 @@ export default async function handler(req: Request) {
         : s3LexicalPron;
       const s3Errors = mergePhonemeErrorsIntoList([], phonemeAudit);
 
-      void logGradingTelemetry({
+      await logGradingTelemetryV2({
         studentCode,
         stationType,
         cefrLevel,
@@ -2187,36 +2280,36 @@ Return JSON ONLY:
         ? Math.max(48, basePronunciation - Math.min(18, Math.round((mergedDisplayErrors.length / Math.max(15, wordCount)) * 80)))
         : basePronunciation;
 
-      calculatedScore = finalizeCalibratedScore(
-        finalPronunciation * 0.24 +
-        intonationScore * 0.18 +
-        baseFluency * 0.16 +
-        vocabScore * 0.14 +
-        finalGrammar * 0.14 +
-        contentScore * 0.14
-      );
+      const targetMinWordsS4 = Math.max(18, Math.round(diagnostics.wpmBenchmark.targetMinWords * 0.55));
+      const syncedS4 = applySyncedCriteriaAndScore({
+        pronunciation: finalPronunciation,
+        intonation: intonationScore,
+        fluency: baseFluency,
+        vocab: vocabScore,
+        grammar: finalGrammar,
+        content: contentScore,
+        wordCount,
+        targetMinWords: targetMinWordsS4,
+        hasMainVerb: hasMainVerbS4,
+        isFreeSpeechMode: true,
+        isOffTopic: isOffTopicFinal,
+        isParroting: diagnostics.isParroting,
+      });
 
-      if (isOffTopicFinal) {
-        calculatedScore = Math.min(42, calculatedScore);
-      } else if (diagnostics.isParroting) {
-        calculatedScore = Math.min(40, calculatedScore);
-      } else if (wordCount < 10 || !hasMainVerbS4) {
-        calculatedScore = Math.min(45, calculatedScore);
-      } else if (wordCount < 18) {
-        calculatedScore = Math.min(58, calculatedScore);
-      }
-
+      calculatedScore = syncedS4.score;
       if (!dynamicFeedback) {
         dynamicFeedback = calculatedScore >= 88
           ? `🌟 Diễn đạt trôi chảy, tự nhiên và lập luận chặt chẽ (${wordCount} từ).`
           : `👍 Phản hồi đạt yêu cầu [${cefrLevel}], hãy mở rộng thêm chi tiết và từ nối để nâng điểm số.`;
       }
-
+      if (syncedS4.penaltyNoteVi && !dynamicFeedback.includes(syncedS4.penaltyNoteVi)) {
+        dynamicFeedback = `${dynamicFeedback} ${syncedS4.penaltyNoteVi}`.trim();
+      }
       if (phonemeAudit?.ipaFeedbackSummary && !isOffTopicFinal) {
         dynamicFeedback = `${dynamicFeedback} 🔬 Âm vị IPA: ${phonemeAudit.ipaFeedbackSummary}`;
       }
 
-      void logGradingTelemetry({
+      await logGradingTelemetryV2({
         studentCode,
         stationType,
         cefrLevel,
@@ -2261,14 +2354,7 @@ Return JSON ONLY:
           phonemeAnalysis: phonemeAudit,
           provider: providerUsed,
           quota,
-          criteria: {
-            pronunciation: finalPronunciation,
-            intonation: intonationScore,
-            vocabulary: vocabScore,
-            grammar: finalGrammar,
-            fluency: baseFluency,
-            content: contentScore
-          }
+          criteria: syncedS4.criteria
         }),
         {
           status: 200,
@@ -2549,26 +2635,23 @@ Return JSON ONLY:
         ? Math.min(pronunciationScore, Math.max(48, 86 - Math.min(18, Math.round((mergedDisplayErrors.length / Math.max(12, wordCount)) * 80))))
         : pronunciationScore;
 
-      calculatedScore = finalizeCalibratedScore(
-        cappedPronunciation * 0.24 +
-        intonationScore * 0.18 +
-        fluencyScore * 0.16 +
-        vocabScore * 0.14 +
-        cappedGrammar * 0.14 +
-        contentScore * 0.14
-      );
+      // ✅ ĐỒNG BỘ 100%: Trừ thẳng vào tiêu chí Content / Fluency / Vocab, KHÔNG cắt trần điểm tổng
+      const syncedResult = applySyncedCriteriaAndScore({
+        pronunciation: cappedPronunciation,
+        intonation: intonationScore,
+        fluency: fluencyScore,
+        vocab: vocabScore,
+        grammar: cappedGrammar,
+        content: contentScore,
+        wordCount,
+        targetMinWords: targetFullWords,
+        hasMainVerb,
+        isFreeSpeechMode,
+        isOffTopic: isCompletelyOffTopic,
+        isParroting: diagnostics.isParroting,
+      });
 
-      if (isCompletelyOffTopic) {
-        calculatedScore = Math.min(42, calculatedScore);
-      } else if (diagnostics.isParroting) {
-        calculatedScore = Math.min(40, calculatedScore);
-      } else if (isFreeSpeechMode && (wordCount < 10 || !hasMainVerb)) {
-        calculatedScore = Math.min(45, calculatedScore);
-      } else if (isFreeSpeechMode && wordCount < 18) {
-        calculatedScore = Math.min(58, calculatedScore);
-      } else if (isFreeSpeechMode && wordCount < 28) {
-        calculatedScore = Math.min(68, calculatedScore);
-      }
+      calculatedScore = syncedResult.score;
 
       if (!dynamicFeedback) {
         if (!isFreeSpeechMode) {
@@ -2580,11 +2663,13 @@ Return JSON ONLY:
           dynamicFeedback = `🏆 Xuất sắc! Phát âm, ngữ điệu và diễn đạt đạt chuẩn C1–C2 / Native (${wordCount} từ).`;
         } else if (calculatedScore >= 80) {
           dynamicFeedback = `🌟 Khá giỏi! Diễn đạt tự nhiên (${wordCount} từ), bám sát chủ đề và phát âm rõ ràng.`;
-        } else if (calculatedScore < 70 && wordCount < 28) {
-          dynamicFeedback = `⚠️ Bài nói còn hơi ngắn (${wordCount} từ). Hãy mở rộng thêm 2–3 câu đầy đủ ý và từ nối để đạt chuẩn qua trạm nhé!`;
         } else {
           dynamicFeedback = `👍 Đạt chuẩn cơ bản [${cefrLevel}] (${wordCount} từ). Hãy mở rộng thêm ý và từ nối để nâng hạng nhé!`;
         }
+      }
+
+      if (syncedResult.penaltyNoteVi && !dynamicFeedback.includes(syncedResult.penaltyNoteVi)) {
+        dynamicFeedback = `${dynamicFeedback} ${syncedResult.penaltyNoteVi}`.trim();
       }
 
       if (phonemeAudit?.ipaFeedbackSummary && !isCompletelyOffTopic) {
@@ -2597,7 +2682,7 @@ Return JSON ONLY:
 
       const wordAnalysis = buildWordAnalysisArray(transcript, mergedDisplayErrors);
 
-      void logGradingTelemetry({
+      await logGradingTelemetryV2({
         studentCode,
         stationType,
         cefrLevel,
@@ -2638,14 +2723,7 @@ Return JSON ONLY:
           advancedStructures: advancedStructuresUsed,
           provider: providerUsed,
           quota,
-          criteria: {
-            pronunciation: cappedPronunciation,
-            intonation: intonationScore,
-            vocabulary: vocabScore,
-            grammar: cappedGrammar,
-            fluency: fluencyScore,
-            content: contentScore
-          }
+          criteria: syncedResult.criteria
         }),
         {
           status: 200,
@@ -2658,7 +2736,7 @@ Return JSON ONLY:
       );
     }
   } catch (err: any) {
-    void logGradingTelemetry({
+    await logGradingTelemetryV2({
       status: 'STT_ERROR',
       errorMessage: err?.message || 'Unknown error',
     });
@@ -2667,150 +2745,4 @@ Return JSON ONLY:
       { status: 500, headers: { 'Content-Type': 'application/json' } }
     );
   }
-}// =========================================================================
-// 📊 MÃ PHỤ GHI LOG TELEMETRY V2 (CHẠY ĐÚNG TRÊN VERCEL EDGE RUNTIME)
-// Hướng dẫn:
-//   1. Dán toàn bộ đoạn này vào cuối file api/grade-audio.ts
-//   2. Nhấn Ctrl + H:
-//      - Find:    void logGradingTelemetry(
-//      - Replace: await logGradingTelemetryV2(
-// =========================================================================
-export async function logGradingTelemetryV2(payload: GradingTelemetryPayload): Promise<void> {
-  const supabaseUrl = (process.env.SUPABASE_URL || process.env.EXPO_PUBLIC_SUPABASE_URL || '').trim();
-  const supabaseKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
-
-  if (!supabaseUrl || !supabaseKey) {
-    console.error('[TelemetryV2] Thiếu SUPABASE_URL hoặc SUPABASE_SERVICE_ROLE_KEY');
-    return;
-  }
-
-  try {
-    const res = await fetch(`${supabaseUrl}/rest/v1/grading_telemetry_logs`, {
-      method: 'POST',
-      headers: {
-        apikey: supabaseKey,
-        Authorization: `Bearer ${supabaseKey}`,
-        'Content-Type': 'application/json',
-        Prefer: 'return=minimal',
-      },
-      body: JSON.stringify({
-        app_source: payload.appSource || 'ACADEMY',
-        student_code: payload.studentCode || null,
-        station_type: payload.stationType || null,
-        cefr_level: payload.cefrLevel || null,
-        provider_used: payload.providerUsed || null,
-        audio_size_bytes: payload.audioSizeBytes ?? null,
-        duration_sec: payload.durationSec ?? null,
-        word_count: payload.wordCount ?? null,
-        wpm: payload.wpm ?? null,
-        avg_logprob: payload.avgLogprob ?? null,
-        score: payload.score ?? null,
-        is_off_topic: Boolean(payload.isOffTopic),
-        is_parroting: Boolean(payload.isParroting),
-        error_count: payload.errorCount ?? 0,
-        transcript: payload.transcript || null,
-        error_words: payload.errorWords || [],
-        feedback: payload.feedback || null,
-        status: payload.status || 'OK',
-        error_message: payload.errorMessage || null,
-      }),
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      console.error(`[TelemetryV2] Supabase HTTP ${res.status}:`, errText);
-    }
-  } catch (err: any) {
-    console.error('[TelemetryV2] Fetch error:', err?.message || err);
-  }
-}// =========================================================================
-// 🎯 MÃ PHỤ: ĐỒNG BỘ TRỪ ĐIỂM TRỰC TIẾP VÀO 6 TIÊU CHÍ (KHÔNG CẮT TRẦN TỔNG)
-// Cách dùng: Dán đoạn này vào cuối file api/grade-audio.ts
-// =========================================================================
-export interface SyncedCriteriaInput {
-  pronunciation: number;
-  intonation: number;
-  fluency: number;
-  vocab: number;
-  grammar: number;
-  content: number;
-  wordCount: number;
-  targetMinWords: number;
-  hasMainVerb: boolean;
-  isFreeSpeechMode: boolean;
-  isOffTopic: boolean;
-  isParroting: boolean;
-}
-
-export interface SyncedCriteriaOutput {
-  score: number;
-  criteria: {
-    pronunciation: number;
-    intonation: number;
-    vocabulary: number;
-    grammar: number;
-    fluency: number;
-    content: number;
-  };
-  penaltyNoteVi: string;
-}
-
-export function applySyncedCriteriaAndScore(input: SyncedCriteriaInput): SyncedCriteriaOutput {
-  let finalContent = input.content;
-  let finalFluency = input.fluency;
-  let finalVocab = input.vocab;
-  let penaltyNoteVi = '';
-
-  if (input.isOffTopic) {
-    finalContent = Math.min(25, finalContent);
-    finalVocab = Math.min(35, finalVocab);
-    penaltyNoteVi = '⚠️ Bài nói lệch chủ đề nên điểm Nội dung & Từ vựng đã được trừ tương ứng.';
-  } else if (input.isParroting) {
-    finalContent = Math.min(30, finalContent);
-    finalVocab = Math.min(35, finalVocab);
-    penaltyNoteVi = '⚠️ Bạn mới chỉ lặp lại đề bài nên điểm Nội dung & Từ vựng đã bị trừ.';
-  } else if (input.isFreeSpeechMode) {
-    if (input.wordCount < 8 || !input.hasMainVerb) {
-      finalContent = Math.min(40, finalContent);
-      finalFluency = Math.min(42, finalFluency);
-      penaltyNoteVi = `⚠️ Câu quá ngắn (${input.wordCount} từ) hoặc thiếu động từ chính nên Nội dung & Trôi chảy bị trừ.`;
-    } else if (input.wordCount < 15) {
-      finalContent = Math.min(55, finalContent);
-      finalFluency = Math.min(58, finalFluency);
-      penaltyNoteVi = `⚠️ Bài nói còn rất ngắn (${input.wordCount} từ). Hãy mở rộng thêm 2–3 câu để nâng điểm Nội dung & Trôi chảy.`;
-    } else if (input.wordCount < 20) {
-      finalContent = Math.min(68, finalContent);
-      finalFluency = Math.min(70, finalFluency);
-      penaltyNoteVi = `⚠️ Bài nói hơi ngắn (${input.wordCount} từ). Cần thêm chi tiết và từ nối để đạt điểm tối đa.`;
-    } else if (input.wordCount < input.targetMinWords) {
-      // Ví dụ A2 nói 22 từ (gần đạt mốc) -> trừ nhẹ trực tiếp vào Content & Fluency cho hợp lý
-      const shortPenalty = Math.round(((input.targetMinWords - input.wordCount) / input.targetMinWords) * 20);
-      finalContent = Math.max(55, finalContent - shortPenalty);
-      finalFluency = Math.max(60, finalFluency - Math.round(shortPenalty * 0.6));
-      penaltyNoteVi = `Bài nói hơi ngắn (${input.wordCount}/${input.targetMinWords} từ khuyến nghị) nên đã trừ nhẹ điểm Nội dung & Trôi chảy.`;
-    }
-  }
-
-  // Điểm tổng LUÔN tính thuần túy từ 6 tiêu chí hiển thị (khớp 100%)
-  const score = finalizeCalibratedScore(
-    input.pronunciation * 0.24 +
-    input.intonation * 0.18 +
-    finalFluency * 0.16 +
-    finalVocab * 0.14 +
-    input.grammar * 0.14 +
-    finalContent * 0.14
-  );
-
-  return {
-    score,
-    criteria: {
-      pronunciation: input.pronunciation,
-      intonation: input.intonation,
-      vocabulary: finalVocab,
-      grammar: input.grammar,
-      fluency: finalFluency,
-      content: finalContent,
-    },
-    penaltyNoteVi,
-  };
 }
