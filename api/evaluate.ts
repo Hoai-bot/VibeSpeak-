@@ -47,7 +47,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
 
   try {
     const audioBuffer = await getRawBody(req);
-    const rawContentType = (req.headers['content-type'] as string) || '';
+    const rawContentType = ((req.headers['content-type'] as string) || '').toLowerCase();
 
     // 🎯 CHỐNG SPAM FILE ÂM THANH RỖNG HOẶC QUÁ NGẮN (< 1.2s)
     if (!audioBuffer || audioBuffer.length < 1200) {
@@ -67,7 +67,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       });
     }
 
-    // Xác định định dạng file audio phù hợp với thiết bị (iOS / Android / Chrome)
+    // Xác định và chuẩn hóa định dạng file audio cho iOS Safari, Android Chrome (loại bỏ ;codecs=opus)
     let extension = 'webm';
     let mimeType = 'audio/webm';
 
@@ -80,6 +80,9 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     } else if (rawContentType.includes('ogg')) {
       extension = 'ogg';
       mimeType = 'audio/ogg';
+    } else {
+      extension = 'webm';
+      mimeType = 'audio/webm';
     }
 
     const groq = new Groq({ apiKey });
@@ -121,9 +124,23 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       console.warn('⚠️ Groq Whisper STT warning:', aiError?.message || aiError);
     }
 
-    // Nếu Whisper bị nghẽn mạng, kích hoạt fallback theo câu bài tập để không chặn người học
+    // Không tự gán targetPhrase khi Whisper không nhận diện được giọng (tránh chấm điểm ảo)
     if (!userTranscript || userTranscript.length === 0) {
-      userTranscript = targetPhrase;
+      return res.status(200).json({
+        text: '',
+        transcript: '(Chưa nhận diện được giọng nói rõ ràng)',
+        score: 0,
+        isWin: false,
+        wordCount: 0,
+        pronunciation: 0,
+        grammar: 0,
+        vocabulary: 0,
+        reflexes: 0,
+        content: 0,
+        fluency: 0,
+        detailedFeedback: '❌ Hệ thống chưa nghe rõ giọng của bạn. Vui lòng kiểm tra Micro và thử thu âm lại!',
+        wordAnalysis: [],
+      });
     }
 
     // 🎯 BƯỚC 2: CHẤM ĐIỂM BẰNG LLAMA 3.1
@@ -148,7 +165,7 @@ Return ONLY JSON matching schema:
   "fluency": number,
   "wordCount": number,
   "detailedFeedback": "string in Vietnamese",
-  "wordAnalysis": [{ "word": "string", "status": "correct" | "warning" | "error" }]
+  "wordAnalysis": [{ "word": "string", "status": "correct" | "warning" | "error", "suggestion": "optional string" }]
 }`;
       } else if (isStation4) {
         systemPrompt = `You are an AI Referee for VibeSpeak Station 4 (Speaking Express - Quick Reflex).
@@ -156,9 +173,9 @@ Target Level: ${currentLevel}.
 Situation Prompt: "${targetPhrase}".
 
 CRITICAL SCORING RULES FOR STATION 4:
-- For A1-A2 Level: Short, natural, and accurate responses MUST score 85-100 points!
-- For B1-B2 Level: Answers should contain 1-2 clear sentences (80-95 points).
-- For C1-C2 Level: Answers should use sophisticated vocabulary (85-100 points).
+- For A1-A2 Level: Short, natural, and accurate responses score 80-95 points. Incomplete or off-topic responses score below 60.
+- For B1-B2 Level: Answers should contain 1-2 clear sentences (80-95 points). Single-word answers must score below 65.
+- For C1-C2 Level: Answers should use sophisticated vocabulary and full sentences (85-100 points).
 
 Return ONLY JSON matching schema:
 {
@@ -172,12 +189,18 @@ Return ONLY JSON matching schema:
   "fluency": number,
   "wordCount": number,
   "detailedFeedback": "string in Vietnamese",
-  "wordAnalysis": [{ "word": "string", "status": "correct" | "warning" | "error" }]
+  "wordAnalysis": [{ "word": "string", "status": "correct" | "warning" | "error", "suggestion": "optional string" }]
 }`;
       } else {
-        systemPrompt = `You are an AI English Pronunciation Referee for VibeSpeak Arena.
+        systemPrompt = `You are an AI English Speaking & Grammar Referee for VibeSpeak Arena.
 Target Level: ${currentLevel}.
-Evaluate user spoken text against target phrase.
+Evaluate the user's spoken text against the target prompt.
+
+CRITICAL GRAMMAR & WORD ANALYSIS RULES:
+1. Evaluate verb tenses SENTENCE BY SENTENCE independently.
+2. When describing current hobbies, habits, routines, or general facts, Present Simple verbs (e.g., "play", "spend", "love", "don't need") are CORRECT — NEVER change them to Past Simple ("played", "spent", etc.) even if an earlier sentence mentioned a past event like "I started a few years ago".
+3. Only mark a word as "error" if it is genuinely ungrammatical or misspelled in its OWN sentence. Keep correct words as "correct".
+4. Score strictly based on content completeness and length appropriate for ${currentLevel}. Very short answers (1-2 sentences) must NOT automatically receive 90+ points.
 
 Return ONLY JSON matching schema:
 {
@@ -191,7 +214,7 @@ Return ONLY JSON matching schema:
   "fluency": number,
   "wordCount": number,
   "detailedFeedback": "string in Vietnamese",
-  "wordAnalysis": [{ "word": "string", "status": "correct" | "warning" | "error" }]
+  "wordAnalysis": [{ "word": "string", "status": "correct" | "warning" | "error", "suggestion": "optional string" }]
 }`;
       }
 
@@ -201,7 +224,7 @@ Return ONLY JSON matching schema:
           { role: 'user', content: `Target Prompt: "${targetPhrase}"\nUser Answer: "${userTranscript}"` },
         ],
         model: 'llama-3.1-8b-instant',
-        temperature: 0.2,
+        temperature: 0.1,
         response_format: { type: 'json_object' },
       });
 
@@ -215,11 +238,15 @@ Return ONLY JSON matching schema:
       const words = userTranscript.split(/\s+/).filter(Boolean);
       const wordCount = words.length;
 
-      const targetWords = targetPhrase.toLowerCase().split(/\s+/);
-      const userWords = userTranscript.toLowerCase().split(/\s+/);
+      const targetWords = targetPhrase.toLowerCase().split(/\s+/).filter(Boolean);
+      const userWords = userTranscript.toLowerCase().split(/\s+/).filter(Boolean);
       const matchedCount = userWords.filter((w) => targetWords.includes(w)).length;
       const coverageRatio = Math.min(1, matchedCount / Math.max(1, targetWords.length));
-      const baseScore = Math.round(coverageRatio * 80 + 20);
+
+      let baseScore = Math.round(coverageRatio * 75 + Math.min(20, wordCount * 2));
+      if (!isStation3 && !isStation4 && wordCount < 6) {
+        baseScore = Math.min(baseScore, 65);
+      }
 
       evalResult = {
         score: baseScore,
@@ -231,7 +258,7 @@ Return ONLY JSON matching schema:
         reflexes: baseScore,
         content: baseScore,
         fluency: baseScore,
-        detailedFeedback: `Phát âm ghi nhận: "${userTranscript}". Khớp ${matchedCount}/${targetWords.length} từ mục tiêu.`,
+        detailedFeedback: `Phát âm ghi nhận (${wordCount} từ): "${userTranscript}". Khớp ${matchedCount}/${targetWords.length} từ mục tiêu.`,
         wordAnalysis: words.map((w) => ({
           word: w,
           status: targetWords.includes(w.toLowerCase()) ? 'correct' : 'warning',
@@ -241,17 +268,17 @@ Return ONLY JSON matching schema:
 
     // Trả kết quả chuẩn JSON về cho giao diện người dùng
     return res.status(200).json({
-      text: userTranscript, // Khớp với trường 'text' khi gọi transcribe đơn thuần
+      text: userTranscript,
       transcript: userTranscript,
-      score: evalResult.score ?? 85,
+      score: evalResult.score ?? 75,
       isWin: evalResult.isWin ?? true,
-      wordCount: evalResult.wordCount ?? userTranscript.split(' ').length,
-      pronunciation: evalResult.pronunciation ?? evalResult.score ?? 85,
-      grammar: evalResult.grammar ?? evalResult.score ?? 85,
-      vocabulary: evalResult.vocabulary ?? evalResult.score ?? 85,
-      reflexes: evalResult.reflexes ?? evalResult.score ?? 85,
-      content: evalResult.content ?? evalResult.score ?? 85,
-      fluency: evalResult.fluency ?? evalResult.score ?? 85,
+      wordCount: evalResult.wordCount ?? userTranscript.split(/\s+/).filter(Boolean).length,
+      pronunciation: evalResult.pronunciation ?? evalResult.score ?? 75,
+      grammar: evalResult.grammar ?? evalResult.score ?? 75,
+      vocabulary: evalResult.vocabulary ?? evalResult.score ?? 75,
+      reflexes: evalResult.reflexes ?? evalResult.score ?? 75,
+      content: evalResult.content ?? evalResult.score ?? 75,
+      fluency: evalResult.fluency ?? evalResult.score ?? 75,
       detailedFeedback: evalResult.detailedFeedback || 'Đánh giá hoàn tất.',
       wordAnalysis: evalResult.wordAnalysis || [],
     });
